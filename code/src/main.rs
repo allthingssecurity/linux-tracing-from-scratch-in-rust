@@ -17,8 +17,10 @@ mod elf;
 mod fail;
 mod family;
 mod filter;
+mod flame;
 mod library;
 mod memory;
+mod profile;
 mod stops;
 mod sys;
 mod trace;
@@ -41,6 +43,9 @@ const USAGE: &str = "usage: khoji COMMAND ...
       --step                  then go through it one instruction at a time
       --watch VARIABLE        stop each time the program writes VARIABLE
   khoji lib PROGRAM ...       show the calls PROGRAM makes into the C library
+  khoji profile PROGRAM ...   sample where PROGRAM spends its time; draw a flame graph
+      --exact                 print the exact sample counts, not rounded ones
+      --svg FILE              and draw the flame graph into FILE
 ";
 
 /// Print one of khoji's lines, `khoji: WORD details`, to stderr (as strace
@@ -81,7 +86,7 @@ pub fn thousands(n: u64) -> String {
 }
 
 /// khoji's own options that come with a value: `--filter openat,write`.
-const WITH_VALUE: &[&str] = &["--registers", "--filter", "--fail", "--answer", "--break", "--watch"];
+const WITH_VALUE: &[&str] = &["--registers", "--filter", "--fail", "--answer", "--break", "--watch", "--svg"];
 
 /// The options before the program, as (name, value) pairs, and then the
 /// program with its own arguments.
@@ -116,6 +121,7 @@ fn main() {
         "attach" => attach::attach(rest),
         "debug" => debug::debug(rest),
         "lib" => library::lib(rest),
+        "profile" => profile::profile(rest),
         _ => fail(USAGE.trim_end()),
     };
     // khoji ends with the traced program's exit status, so that a script

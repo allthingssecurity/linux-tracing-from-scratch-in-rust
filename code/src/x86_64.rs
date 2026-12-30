@@ -342,6 +342,9 @@ pub fn watch(pid: i32, address: u64, on: bool) -> io::Result<()> {
     sys::poke_user(pid, DEBUG_REGISTERS + 7 * 8, control)
 }
 
+/// The perf_event_open system call, which glibc has no function for.
+pub const PERF_EVENT_OPEN: i64 = 298;
+
 /// The kind of a slot for a library function in .rela.plt: R_X86_64_JUMP_SLOT.
 pub const JUMP_SLOT: u64 = 7;
 

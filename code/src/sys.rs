@@ -40,6 +40,17 @@ mod c {
         /// syscall(number, ...): any system call by its number, for the
         /// calls glibc has no function for (seccomp, perf_event_open).
         pub fn syscall(number: i64, ...) -> i64;
+        /// mmap(address, length, protection, flags, fd, offset): map memory.
+        pub fn mmap(
+            address: *mut u8,
+            length: usize,
+            protection: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut u8;
+        /// sysconf(name): a setting of the system, such as the size of a page.
+        pub fn sysconf(name: i32) -> i64;
     }
 
     /// Where some bytes are, and how many: C's struct iovec.
@@ -75,6 +86,7 @@ pub const TRACEVFORK: u64 = 0x4; // the same for vfork
 pub const TRACECLONE: u64 = 0x8; // the same for clone (threads)
 pub const TRACEEXEC: u64 = 0x10; // stop at a successful execve
 pub const TRACESECCOMP: u64 = 0x80; // stop when a seccomp filter says so
+pub const TRACEEXIT: u64 = 0x40; // stop as it ends, while its memory is still there
 pub const EXITKILL: u64 = 0x10_0000; // if khoji ends, end the program too
 
 // Events: why the program stopped, in the third byte of the status word.
@@ -82,6 +94,7 @@ pub const EVENT_FORK: i32 = 1;
 pub const EVENT_VFORK: i32 = 2;
 pub const EVENT_CLONE: i32 = 3;
 pub const EVENT_EXEC: i32 = 4;
+pub const EVENT_EXIT: i32 = 6;
 pub const EVENT_SECCOMP: i32 = 7;
 pub const EVENT_STOP: i32 = 128;
 
@@ -260,6 +273,14 @@ pub fn wait(pid: i32) -> io::Result<(i32, i32)> {
     let mut word = 0;
     let who = check(unsafe { c::waitpid(pid, &mut word, 0x4000_0000) })?;
     Ok((who, word))
+}
+
+/// The same for one program, but answer at once (WNOHANG, 1): its status
+/// word, or None if it has not stopped or ended since the last time.
+pub fn wait_now(pid: i32) -> io::Result<Option<i32>> {
+    let mut word = 0;
+    let who = check(unsafe { c::waitpid(pid, &mut word, 0x4000_0000 | 1) })?;
+    Ok((who != 0).then_some(word))
 }
 
 /// Find a program the way a shell does: a name with a / in it is a path;
@@ -468,4 +489,26 @@ pub fn poke(pid: i32, address: u64, value: u64) -> io::Result<()> {
 #[cfg(target_arch = "x86_64")]
 pub fn poke_user(pid: i32, offset: u64, value: u64) -> io::Result<()> {
     ptrace(6, pid, offset, value).map(|_| ())
+}
+
+/// perf_event_open(attr, pid, cpu, group, flags): a counter of events in
+/// program `pid`, on any processor (cpu -1), in no group (-1), closed if
+/// khoji runs another program (PERF_FLAG_FD_CLOEXEC, 8). Returns its file descriptor.
+pub fn perf_event_open(attr: &[u8], pid: i32) -> io::Result<i32> {
+    let fd =
+        unsafe { c::syscall(crate::arch::PERF_EVENT_OPEN, attr.as_ptr(), pid as i64, -1i64, -1i64, 8u64) };
+    check(fd).map(|fd| fd as i32)
+}
+
+/// Map `size` bytes of the file `fd` into khoji's memory, shared with the
+/// kernel, to read and write (PROT_READ|PROT_WRITE 3, MAP_SHARED 1).
+pub fn map_shared(fd: i32, size: usize) -> io::Result<*mut u8> {
+    let place = unsafe { c::mmap(std::ptr::null_mut(), size, 3, 1, fd, 0) };
+    if place as isize == -1 { Err(io::Error::last_os_error()) } else { Ok(place) }
+}
+
+/// The size of a page of memory: 4096 bytes on most machines; 16 KiB or
+/// 64 KiB on some arm64 ones (_SC_PAGESIZE is 30).
+pub fn page_size() -> usize {
+    unsafe { c::sysconf(30) as usize }
 }

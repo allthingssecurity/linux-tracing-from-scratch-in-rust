@@ -39,6 +39,9 @@ Chapter 7
   step      add one instruction at a time, and a watchpoint on total
 Chapter 8
   lib       the C library calls of hello and notes, and ltrace beside them
+Chapter 9
+  profile   where busy spends its time: samples, shares and a flame graph
+  leaf      a function that goes missing from the stacks, and why
 END
 }
 
@@ -133,6 +136,11 @@ build_targets() {
 clean_up() {
     pkill -x khoji 2>/dev/null || true
     sudo -n pkill -x khoji 2>/dev/null || true
+    # The profiler's setting, if a demo stopped before it put it back.
+    if [ -f "$WORK/paranoid" ]; then
+        sudo -n sysctl -q kernel.perf_event_paranoid="$(cat "$WORK/paranoid")" || true
+        rm -f "$WORK/paranoid"
+    fi
     return 0
 }
 
