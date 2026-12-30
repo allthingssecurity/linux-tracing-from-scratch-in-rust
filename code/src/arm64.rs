@@ -170,6 +170,8 @@ pub const OPEN_FLAGS: &[(u64, &str)] = &[
 #[derive(Clone, Default)]
 pub struct Regs {
     pub x: [u64; 31],
+    pub sp: u64,
+    pub pc: u64,
 }
 
 /// NT_PRSTATUS: the regset with the general registers.
@@ -184,6 +186,8 @@ pub fn registers(pid: i32) -> io::Result<Regs> {
     for (i, x) in regs.x.iter_mut().enumerate() {
         *x = word(i);
     }
+    regs.sp = word(31);
+    regs.pc = word(32);
     Ok(regs)
 }
 
@@ -213,6 +217,88 @@ pub const AUDIT_ARCH: u32 = 0xc000_00b7;
 
 /// The processor's name, as khoji writes it.
 pub const NAME: &str = "arm64";
+
+/// BRK #0: the instruction a debugger writes over code to stop there. On
+/// arm64 every instruction is 4 bytes; this one is 0xd4200000, in memory
+/// 00 00 20 d4 (the low byte first). When it runs, the kernel stops the
+/// program with SIGTRAP, and pc still points at the BRK itself.
+pub const BREAK_INSTRUCTION: u32 = 0xd420_0000;
+
+/// The bytes of a word (8 bytes, the low ones first) that the BRK covers: 4.
+pub const BREAK_MASK: u64 = 0xffff_ffff;
+
+/// The BRK, and the instruction it took the place of, in words.
+pub fn break_text(old: u32) -> String {
+    format!("BRK #0 in place of {old:#010x}")
+}
+
+/// Why the SIGTRAP came (its si_code), when a BRK made it: TRAP_BRKPT.
+pub const TRAP_BREAK: i32 = 1;
+
+/// How far pc has gone past the breakpoint when the program stops: not at
+/// all, it is still on the BRK. (x86-64 is one byte further.)
+pub const PC_AFTER_BREAK: u64 = 0;
+
+/// Move the stopped program to `pc`: it goes on from there. (khoji needs
+/// this after an int3 on x86-64; on arm64 pc is already on the BRK.)
+pub fn set_pc(pid: i32, pc: u64) -> io::Result<()> {
+    let mut bytes = [0u8; 34 * 8];
+    sys::get_regset(pid, NT_PRSTATUS, &mut bytes)?;
+    bytes[32 * 8..33 * 8].copy_from_slice(&pc.to_ne_bytes());
+    sys::set_regset(pid, NT_PRSTATUS, &bytes)
+}
+
+/// Register x`i`'s name: x0 for 0. x0 to x7 hold a function's arguments.
+pub fn register_name(i: usize) -> String {
+    format!("x{i}")
+}
+
+/// Which register holds a function's answer when it returns: x0.
+pub const ANSWER: usize = 0;
+
+/// The frame pointer x29 and the link register x30. At the first
+/// instruction of a function, x30 holds where to return to, and x29 still
+/// points at the caller's frame record: two words, the caller's own saved
+/// x29 and x30.
+pub const FRAME_POINTER: usize = 29;
+pub const LINK_REGISTER: usize = 30;
+
+/// Where a function that has just started returns to: the address in x30.
+pub fn return_address(_pid: i32, regs: &Regs) -> io::Result<u64> {
+    Ok(regs.x[LINK_REGISTER])
+}
+
+/// NT_ARM_PAC_MASK: which bits of an address hold a pointer signature.
+const NT_ARM_PAC_MASK: u32 = 0x406;
+
+/// The bits that pointer authentication uses in code addresses, or 0 if
+/// this processor does not sign pointers. A signed return address carries
+/// a signature in its top bits; clearing them gives the plain address.
+pub fn signature_bits(pid: i32) -> u64 {
+    let mut bytes = [0u8; 16]; // two masks: for data, then for code
+    match sys::get_regset(pid, NT_ARM_PAC_MASK, &mut bytes) {
+        Ok(_) => u64::from_ne_bytes(bytes[8..16].try_into().unwrap()),
+        Err(_) => 0,
+    }
+}
+
+/// NT_ARM_HW_WATCH: the processor's watchpoint slots.
+const NT_ARM_HW_WATCH: u32 = 0x403;
+
+/// A watchpoint stops the program just before the write (on x86-64: just after).
+pub const WATCH_BEFORE: bool = true;
+
+/// Set watchpoint slot 0 to stop the program just before it writes any of
+/// the 8 bytes at `address`, or switch it off. The control word, bit by bit:
+/// enable (bit 0), only in programs, not the kernel (2 in bits 1-2), on
+/// stores (2 in bits 3-4), and which of the 8 bytes count (0xff in bits 5-12).
+pub fn watch(pid: i32, address: u64, on: bool) -> io::Result<()> {
+    let control: u32 = (0xff << 5) | (2 << 3) | (2 << 1) | on as u32;
+    let mut bytes = [0u8; 8 + 16]; // a header word, then one slot: address, control
+    bytes[8..16].copy_from_slice(&address.to_ne_bytes());
+    bytes[16..20].copy_from_slice(&control.to_ne_bytes());
+    sys::set_regset(pid, NT_ARM_HW_WATCH, &bytes)
+}
 
 /// The seccomp system call.
 pub const SECCOMP: i64 = 277;

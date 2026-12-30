@@ -53,11 +53,16 @@ pub use c::{IoVec, process_vm_readv};
 
 // The ptrace requests khoji uses (from <linux/ptrace.h>).
 const PTRACE_TRACEME: u32 = 0;
+const PTRACE_PEEKDATA: u32 = 2;
+const PTRACE_POKEDATA: u32 = 5;
 pub const PTRACE_CONT: u32 = 7;
+pub const PTRACE_SINGLESTEP: u32 = 9;
 pub const PTRACE_SYSCALL: u32 = 24;
 const PTRACE_SETOPTIONS: u32 = 0x4200;
 const PTRACE_GETEVENTMSG: u32 = 0x4201;
+const PTRACE_GETSIGINFO: u32 = 0x4202;
 const PTRACE_GETREGSET: u32 = 0x4204;
+const PTRACE_SETREGSET: u32 = 0x4205;
 const PTRACE_SEIZE: u32 = 0x4206;
 const PTRACE_INTERRUPT: u32 = 0x4207;
 const PTRACE_GET_SYSCALL_INFO: u32 = 0x420e;
@@ -356,6 +361,12 @@ pub fn get_regset(pid: i32, kind: u32, bytes: &mut [u8]) -> io::Result<usize> {
     Ok(place.len)
 }
 
+/// Write one set of registers of the stopped program from `bytes`.
+pub fn set_regset(pid: i32, kind: u32, bytes: &[u8]) -> io::Result<()> {
+    let place = IoVec { base: bytes.as_ptr() as *mut u8, len: bytes.len() };
+    ptrace(PTRACE_SETREGSET, pid, kind as u64, &place as *const IoVec as u64).map(|_| ())
+}
+
 /// What PTRACE_GET_SYSCALL_INFO says at a system call stop (struct
 /// ptrace_syscall_info, 88 bytes), and the bytes themselves.
 pub struct CallInfo {
@@ -423,4 +434,38 @@ pub fn seize(pid: i32, options: u64) -> io::Result<()> {
 /// Stop a seized program wherever it is (PTRACE_INTERRUPT).
 pub fn interrupt(pid: i32) -> io::Result<()> {
     ptrace(PTRACE_INTERRUPT, pid, 0, 0).map(|_| ())
+}
+
+/// Why a SIGTRAP came: the signal's code (1 for a breakpoint, 4 for a
+/// watchpoint) and the address it is about (struct siginfo, 128 bytes).
+pub fn trap_reason(pid: i32) -> io::Result<(i32, u64)> {
+    let mut bytes = [0u8; 128];
+    ptrace(PTRACE_GETSIGINFO, pid, 0, bytes.as_mut_ptr() as u64)?;
+    let code = i32::from_ne_bytes(bytes[8..12].try_into().unwrap());
+    Ok((code, word(&bytes, 16)))
+}
+
+/// Read 8 bytes of the program's memory with PTRACE_PEEKDATA. The C
+/// library hands back the word itself, so -1 can be a word or "failed":
+/// on success it sets errno to 0, so a -1 with errno 0 is a word.
+pub fn peek(pid: i32, address: u64) -> io::Result<u64> {
+    let word = unsafe { c::ptrace(PTRACE_PEEKDATA, pid, address, 0u64) };
+    let error = io::Error::last_os_error();
+    if word == -1 && error.raw_os_error() != Some(0) {
+        return Err(error);
+    }
+    Ok(word as u64)
+}
+
+/// Write 8 bytes into the program's memory, even where its code is (the
+/// kernel lets a tracer write there; the program itself may not).
+pub fn poke(pid: i32, address: u64, value: u64) -> io::Result<()> {
+    ptrace(PTRACE_POKEDATA, pid, address, value).map(|_| ())
+}
+
+/// x86-64 only: write 8 bytes of the kernel's struct user for the program
+/// (PTRACE_POKEUSER, 6), where its debug registers are.
+#[cfg(target_arch = "x86_64")]
+pub fn poke_user(pid: i32, offset: u64, value: u64) -> io::Result<()> {
+    ptrace(6, pid, offset, value).map(|_| ())
 }

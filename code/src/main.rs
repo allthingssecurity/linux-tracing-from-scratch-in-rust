@@ -11,7 +11,9 @@ mod look;
 #[cfg_attr(not(target_arch = "x86_64"), path = "arm64.rs")]
 mod arch;
 mod attach;
+mod debug;
 mod decode;
+mod elf;
 mod fail;
 mod family;
 mod filter;
@@ -33,6 +35,10 @@ const USAGE: &str = "usage: khoji COMMAND ...
       --show-filter           and show the seccomp filter that does it
       --fail CALL=ERROR       make the first CALL fail with ERROR (ENOSPC, ...)
       --answer CALL=NUMBER    change the answer of the first CALL to NUMBER
+  khoji debug PROGRAM ...     run PROGRAM under a small debugger
+      --break FUNCTION        stop each time FUNCTION starts
+      --step                  then go through it one instruction at a time
+      --watch VARIABLE        stop each time the program writes VARIABLE
 ";
 
 /// Print one of khoji's lines, `khoji: WORD details`, to stderr (as strace
@@ -73,7 +79,7 @@ pub fn thousands(n: u64) -> String {
 }
 
 /// khoji's own options that come with a value: `--filter openat,write`.
-const WITH_VALUE: &[&str] = &["--registers", "--filter", "--fail", "--answer"];
+const WITH_VALUE: &[&str] = &["--registers", "--filter", "--fail", "--answer", "--break", "--watch"];
 
 /// The options before the program, as (name, value) pairs, and then the
 /// program with its own arguments.
@@ -106,6 +112,7 @@ fn main() {
         "run" => stops::run(rest),
         "trace" => trace::trace(rest),
         "attach" => attach::attach(rest),
+        "debug" => debug::debug(rest),
         _ => fail(USAGE.trim_end()),
     };
     // khoji ends with the traced program's exit status, so that a script

@@ -34,6 +34,9 @@ Chapter 5
   filter    the filter khoji gives the kernel, and a family seen through it
 Chapter 6
   drill     save is told the disk is full; sh is told its number is 42
+Chapter 7
+  debug     a breakpoint in add, the registers, and the frames above it
+  step      add one instruction at a time, and a watchpoint on total
 END
 }
 

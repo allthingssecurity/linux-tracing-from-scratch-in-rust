@@ -207,6 +207,8 @@ pub const OPEN_FLAGS: &[(u64, &str)] = &[
 pub struct Regs {
     pub x: [u64; 15],
     pub number: u64,
+    pub sp: u64,
+    pub pc: u64,
 }
 
 /// The names of the registers in x, in khoji's order.
@@ -234,6 +236,8 @@ pub fn registers(pid: i32) -> io::Result<Regs> {
         *x = word(place);
     }
     regs.number = word(15);
+    regs.sp = word(19);
+    regs.pc = word(16);
     Ok(regs)
 }
 
@@ -267,6 +271,76 @@ pub const AUDIT_ARCH: u32 = 0xc000_003e;
 
 /// The processor's name, as khoji writes it.
 pub const NAME: &str = "x86-64";
+
+/// int3: the instruction a debugger writes over code to stop there. On
+/// x86-64 instructions are 1 to 15 bytes long; int3 is one byte, 0xcc, so
+/// it fits over the first byte of any instruction. When it runs, the
+/// kernel stops the program with SIGTRAP, and rip already points at the
+/// byte after it.
+pub const BREAK_INSTRUCTION: u32 = 0xcc;
+
+/// The bytes of a word (8 bytes, the low ones first) that int3 covers: 1.
+pub const BREAK_MASK: u64 = 0xff;
+
+/// The int3, and the byte it took the place of, in words.
+pub fn break_text(old: u32) -> String {
+    format!("int3 in place of {old:#04x}")
+}
+
+/// Why the SIGTRAP came (its si_code), when an int3 made it: SI_KERNEL
+/// (0x80), "sent by the kernel": x86-64 says no more than that.
+pub const TRAP_BREAK: i32 = 0x80;
+
+/// How far rip has gone past the breakpoint when the program stops: one
+/// byte, the int3. khoji moves it back before the program goes on.
+pub const PC_AFTER_BREAK: u64 = 1;
+
+/// Move the stopped program to `pc` (write rip): it goes on from there.
+pub fn set_pc(pid: i32, pc: u64) -> io::Result<()> {
+    let mut bytes = [0u8; 27 * 8];
+    sys::get_regset(pid, NT_PRSTATUS, &mut bytes)?;
+    bytes[16 * 8..17 * 8].copy_from_slice(&pc.to_ne_bytes());
+    sys::set_regset(pid, NT_PRSTATUS, &bytes)
+}
+
+/// Register `i` of x by its name: rdi for 0.
+pub fn register_name(i: usize) -> String {
+    NAMES[i].to_string()
+}
+
+/// The frame pointer rbp, in x. At the first instruction of a function,
+/// rbp still points at its caller's frame record: two words, the caller's
+/// own saved rbp and where the caller returns to.
+pub const FRAME_POINTER: usize = 8;
+
+/// Where a function that has just started returns to: `call` has pushed
+/// that address onto the stack, so it is the word at rsp.
+pub fn return_address(pid: i32, regs: &Regs) -> io::Result<u64> {
+    sys::peek(pid, regs.sp)
+}
+
+/// The bits of a return address that hold a pointer signature: none, x86-64
+/// does not sign pointers.
+pub fn signature_bits(_pid: i32) -> u64 {
+    0
+}
+
+/// Where the debug registers DR0 to DR7 are in the kernel's struct user
+/// (offsetof(struct user, u_debugreg)), for PTRACE_POKEUSER.
+const DEBUG_REGISTERS: u64 = 848;
+
+/// A watchpoint stops the program just after the write (on arm64: just before).
+pub const WATCH_BEFORE: bool = false;
+
+/// Set watchpoint 0 to stop the program just after it writes any of the 8
+/// bytes at `address` (which must be a multiple of 8), or switch it off.
+/// DR0 holds the address; DR7 says what to watch, bit by bit: enable slot
+/// 0 (bit 0), on writes (1 in bits 16-17), 8 bytes (2 in bits 18-19).
+pub fn watch(pid: i32, address: u64, on: bool) -> io::Result<()> {
+    let control: u64 = (2 << 18) | (1 << 16) | on as u64;
+    sys::poke_user(pid, DEBUG_REGISTERS, address)?;
+    sys::poke_user(pid, DEBUG_REGISTERS + 7 * 8, control)
+}
 
 /// The seccomp system call.
 pub const SECCOMP: i64 = 317;
