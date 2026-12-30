@@ -4,6 +4,8 @@ The code of the book by Shashank Mohan Jain. The program is called `khoji`, the 
 
 khoji is one Rust program using the standard library only (no crates). The few C library functions it needs are declared by hand in one file. The programs it watches are the book's own small C programs, in `code/targets`.
 
+The book is at https://leanpub.com/linuxtracingfromscratchinrust.
+
 ## Start
 
 khoji needs Linux. It runs on arm64 (64-bit ARM) and on x86-64; both were tested on Ubuntu 26.04 LTS with Linux 7.0. On a Mac, the book's lab is a small Linux virtual machine made with [Lima](https://lima-vm.io), and `./run` passes each command to it:
