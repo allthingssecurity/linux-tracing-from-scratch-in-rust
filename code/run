@@ -42,6 +42,9 @@ Chapter 8
 Chapter 9
   profile   where busy spends its time: samples, shares and a flame graph
   leaf      a function that goes missing from the stacks, and why
+Chapter 10
+  kernel    the kernel's own events: openat and exec of one program
+  probes    a kprobe in the kernel and a uprobe in sum, made from text
 END
 }
 
@@ -141,6 +144,16 @@ clean_up() {
         sudo -n sysctl -q kernel.perf_event_paranoid="$(cat "$WORK/paranoid")" || true
         rm -f "$WORK/paranoid"
     fi
+    # The kernel tracer's own space and probes (see chapter 10).
+    local t=/sys/kernel/tracing
+    if sudo -n test -d $t/instances/khoji; then
+        sudo -n find $t/instances/khoji/events -name enable -exec sh -c 'echo 0 > "$1"' _ {} \; 2>/dev/null || true
+        sudo -n rmdir $t/instances/khoji || true
+    fi
+    for f in kprobe_events uprobe_events; do
+        sudo -n grep -o '^[pr]:khoji/[a-z_0-9]*' $t/$f 2>/dev/null | sed 's/^[pr]:/-:/' |
+            while read -r p; do echo "$p" | sudo -n tee -a $t/$f >/dev/null; done || true
+    done
     return 0
 }
 

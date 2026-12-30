@@ -18,6 +18,7 @@ mod fail;
 mod family;
 mod filter;
 mod flame;
+mod kernel;
 mod library;
 mod memory;
 mod profile;
@@ -46,6 +47,10 @@ const USAGE: &str = "usage: khoji COMMAND ...
   khoji profile PROGRAM ...   sample where PROGRAM spends its time; draw a flame graph
       --exact                 print the exact sample counts, not rounded ones
       --svg FILE              and draw the flame graph into FILE
+  khoji kernel PROGRAM ...    the kernel's own events for PROGRAM (needs root)
+      --kprobe 'FUNCTION ARGS'  also a probe at the start of a kernel function
+      --uprobe FUNCTION       a probe at the start and end of a function of PROGRAM
+      --raw                   print the kernel's lines as they are
 ";
 
 /// Print one of khoji's lines, `khoji: WORD details`, to stderr (as strace
@@ -86,7 +91,8 @@ pub fn thousands(n: u64) -> String {
 }
 
 /// khoji's own options that come with a value: `--filter openat,write`.
-const WITH_VALUE: &[&str] = &["--registers", "--filter", "--fail", "--answer", "--break", "--watch", "--svg"];
+const WITH_VALUE: &[&str] =
+    &["--registers", "--filter", "--fail", "--answer", "--break", "--watch", "--svg", "--kprobe", "--uprobe"];
 
 /// The options before the program, as (name, value) pairs, and then the
 /// program with its own arguments.
@@ -122,6 +128,7 @@ fn main() {
         "debug" => debug::debug(rest),
         "lib" => library::lib(rest),
         "profile" => profile::profile(rest),
+        "kernel" => kernel::kernel(rest),
         _ => fail(USAGE.trim_end()),
     };
     // khoji ends with the traced program's exit status, so that a script

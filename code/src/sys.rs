@@ -51,6 +51,8 @@ mod c {
         ) -> *mut u8;
         /// sysconf(name): a setting of the system, such as the size of a page.
         pub fn sysconf(name: i32) -> i64;
+        /// fcntl(fd, command, value): change how a file descriptor works.
+        pub fn fcntl(fd: i32, command: i32, ...) -> i32;
     }
 
     /// Where some bytes are, and how many: C's struct iovec.
@@ -60,6 +62,7 @@ mod c {
         pub len: usize,
     }
 }
+pub use c::fcntl;
 pub use c::{IoVec, process_vm_readv};
 
 // The ptrace requests khoji uses (from <linux/ptrace.h>).

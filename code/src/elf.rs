@@ -143,3 +143,22 @@ pub fn base(pid: i32, path: &str) -> Option<u64> {
     }
     None
 }
+
+impl Elf {
+    /// Where the code at `value` is in the file itself, counted in bytes
+    /// from its start: a uprobe needs this. The program headers say which
+    /// part of the file goes where in memory: 56 bytes each, with its
+    /// kind (1, PT_LOAD: a part to load), place in the file, and in memory.
+    pub fn file_offset(&self, value: u64) -> Option<u64> {
+        let table = u64_at(&self.bytes, 32) as usize;
+        let (size, count) = (u16_at(&self.bytes, 54) as usize, u16_at(&self.bytes, 56) as usize);
+        for at in (table..table + size * count).step_by(size) {
+            let (offset, start) = (u64_at(&self.bytes, at + 8), u64_at(&self.bytes, at + 16));
+            let length = u64_at(&self.bytes, at + 32);
+            if u32_at(&self.bytes, at) == 1 && (start..start + length).contains(&value) {
+                return Some(value - start + offset);
+            }
+        }
+        None
+    }
+}

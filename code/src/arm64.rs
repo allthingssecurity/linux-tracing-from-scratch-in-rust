@@ -306,5 +306,9 @@ pub const PERF_EVENT_OPEN: i64 = 241;
 /// The kind of a slot for a library function in .rela.plt: R_AARCH64_JUMP_SLOT.
 pub const JUMP_SLOT: u64 = 1026;
 
+/// How a uprobe names the registers with a function's first two arguments,
+/// and its answer.
+pub const PROBE_REGISTERS: [&str; 3] = ["%x0", "%x1", "%x0"];
+
 /// The seccomp system call.
 pub const SECCOMP: i64 = 277;
