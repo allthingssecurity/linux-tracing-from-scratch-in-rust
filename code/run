@@ -37,6 +37,8 @@ Chapter 6
 Chapter 7
   debug     a breakpoint in add, the registers, and the frames above it
   step      add one instruction at a time, and a watchpoint on total
+Chapter 8
+  lib       the C library calls of hello and notes, and ltrace beside them
 END
 }
 

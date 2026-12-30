@@ -342,5 +342,8 @@ pub fn watch(pid: i32, address: u64, on: bool) -> io::Result<()> {
     sys::poke_user(pid, DEBUG_REGISTERS + 7 * 8, control)
 }
 
+/// The kind of a slot for a library function in .rela.plt: R_X86_64_JUMP_SLOT.
+pub const JUMP_SLOT: u64 = 7;
+
 /// The seccomp system call.
 pub const SECCOMP: i64 = 317;

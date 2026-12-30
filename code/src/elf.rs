@@ -16,6 +16,7 @@ pub struct Symbol {
 
 /// One section of the file: a named piece, such as .symtab or .text.
 pub struct Section {
+    pub name: String,
     pub kind: u32,
     pub offset: usize,
     pub size: usize,
@@ -64,10 +65,13 @@ impl Elf {
         // count, and which section holds the sections' names.
         let table = u64_at(&bytes, 40) as usize;
         let (entry, count) = (u16_at(&bytes, 58) as usize, u16_at(&bytes, 60) as usize);
+        let names = table + entry * u16_at(&bytes, 62) as usize;
+        let names = u64_at(&bytes, names + 24) as usize;
         let mut sections = Vec::new();
         for i in 0..count {
             let at = table + i * entry;
             sections.push(Section {
+                name: string_at(&bytes, names + u32_at(&bytes, at) as usize),
                 kind: u32_at(&bytes, at + 4),
                 offset: u64_at(&bytes, at + 24) as usize,
                 size: u64_at(&bytes, at + 32) as usize,

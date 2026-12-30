@@ -300,5 +300,8 @@ pub fn watch(pid: i32, address: u64, on: bool) -> io::Result<()> {
     sys::set_regset(pid, NT_ARM_HW_WATCH, &bytes)
 }
 
+/// The kind of a slot for a library function in .rela.plt: R_AARCH64_JUMP_SLOT.
+pub const JUMP_SLOT: u64 = 1026;
+
 /// The seccomp system call.
 pub const SECCOMP: i64 = 277;

@@ -17,6 +17,7 @@ mod elf;
 mod fail;
 mod family;
 mod filter;
+mod library;
 mod memory;
 mod stops;
 mod sys;
@@ -39,6 +40,7 @@ const USAGE: &str = "usage: khoji COMMAND ...
       --break FUNCTION        stop each time FUNCTION starts
       --step                  then go through it one instruction at a time
       --watch VARIABLE        stop each time the program writes VARIABLE
+  khoji lib PROGRAM ...       show the calls PROGRAM makes into the C library
 ";
 
 /// Print one of khoji's lines, `khoji: WORD details`, to stderr (as strace
@@ -113,6 +115,7 @@ fn main() {
         "trace" => trace::trace(rest),
         "attach" => attach::attach(rest),
         "debug" => debug::debug(rest),
+        "lib" => library::lib(rest),
         _ => fail(USAGE.trim_end()),
     };
     // khoji ends with the traced program's exit status, so that a script
