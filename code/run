@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# ./run               list the demos so far
+# ./run NAME          run one demo: a few commands, each shown as `$ command`
+#                     with what it printed
+# ./run time NAME     the same, and how long each command took
+# ./run shell         a shell in the lab, in ~/lab, with khoji on its PATH
+# ./run clean         take away what a khoji that crashed left behind
+# ./run setup         install what the lab needs (packages and Rust)
+# ./run lint          the book's checks: clippy (warnings are errors), a build
+#
+# The demos write your home folder as ~, and this folder as ~/khoji.
+#
+# On Linux everything runs here. On a Mac, ./run passes the command to the
+# Linux virtual machine called khoji (see "Before you start").
+set -e
+cd "$(dirname "$0")"
+
+# The demos so far, chapter by chapter: a name, and what it shows.
+demos() {
+    cat <<'END'
+Chapter 1
+  proc      a sleeping program's card in /proc, read by cat and by khoji look
+END
+}
+
+if [ $# -eq 0 ]; then
+    echo "The demos so far. Start one with: ./run NAME"
+    demos
+    echo "(The demos write your home folder as ~, and this folder as ~/khoji.)"
+    exit 0
+fi
+
+# ---- On a Mac: pass everything to the Linux virtual machine ----
+if [ "$(uname -s)" != Linux ]; then
+    if ! command -v limactl >/dev/null; then
+        echo "The lab needs Linux. On a Mac, install Lima first: brew install lima"
+        exit 1
+    fi
+    status=$(limactl list --format '{{.Status}}' khoji 2>/dev/null || true)
+    if [ -z "$status" ]; then
+        echo "There is no lab virtual machine called khoji yet. Make it with:"
+        echo "  limactl start --name khoji --cpus 4 --memory 4 --containerd none --tty=false template:ubuntu-26.04"
+        exit 1
+    elif [ "$status" != Running ]; then
+        echo "The lab virtual machine khoji is not running. Start it with:"
+        echo "  limactl start khoji"
+        exit 1
+    fi
+    exec limactl shell --workdir "$PWD" khoji ./run "$@"
+fi
+
+# ---- On Linux ----
+export PATH="$HOME/.cargo/bin:$PATH"
+export TZ=UTC LC_ALL=C.UTF-8 # the same dates and messages on every machine
+CODE=$PWD
+LAB="$HOME/lab"          # the targets, built, and the files they use
+WORK="$HOME/.cache/khoji" # khoji's build, and copies of the targets' sources
+mkdir -p "$LAB" "$WORK"
+# Build into a folder of our own: on a Mac the code folder is read-only here.
+# Its name has the same length for every code folder (10 digits), because
+# it is on the demos' PATH, and the environment's size moves the stack.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$WORK/target-$(printf %010d "$(echo "$CODE" | cksum | cut -d' ' -f1)")}"
+BIN="$CARGO_TARGET_DIR/release"
+
+if [ "$1" = setup ]; then
+    exec bash lab/setup.sh
+fi
+if [ "$1" = lint ]; then
+    # For the book's checks: clippy (warnings are errors), then a build.
+    nice cargo clippy --release --quiet -j 2 -- -D warnings && nice cargo build --release --quiet -j 2
+    exit
+fi
+if ! command -v cargo >/dev/null || ! command -v gcc >/dev/null; then
+    echo "The lab is not set up yet (Rust or gcc is missing). Run: ./run setup"
+    exit 1
+fi
+
+# Build khoji quietly, gently.
+build() {
+    if ! nice cargo build --release --quiet -j 2; then
+        echo "khoji does not build: see the messages above."
+        exit 1
+    fi
+}
+
+# Build each target in targets/ into ~/lab, when its source has changed.
+# The first line of each source says how: /* build: FLAGS */; a line
+# /* build on x86_64: FLAGS */ adds flags on that kind of machine only.
+# What a target is built from: its source, and the targets it includes
+# (busy-noleaf.c has #include "busy.c").
+sources() {
+    cat "$1"
+    sed -n 's|^#include "\(.*\)"$|targets/\1|p' "$1" | xargs -r cat
+}
+
+build_targets() {
+    mkdir -p "$WORK/targets"
+    for src in targets/*.c; do
+        local name copy flags
+        name=$(basename "$src" .c)
+        copy="$WORK/targets/$name.c"
+        if sources "$src" 2>/dev/null | cmp -s - "$copy" && [ -x "$LAB/$name" ]; then continue; fi
+        flags="$(sed -n '1s|^/\* build: \(.*\) \*/$|\1|p' "$src")"
+        flags="$flags $(sed -n "s|^/\* build on $(uname -m): \(.*\) \*/$|\1|p" "$src")"
+        if ! nice gcc $flags -o "$LAB/$name" "$src" -I targets; then
+            echo "The target $name does not build: see the messages above."
+            exit 1
+        fi
+        sources "$src" > "$copy"
+    done
+}
+
+# Take away everything a demo or a crashed khoji can leave behind.
+clean_up() {
+    pkill -x khoji 2>/dev/null || true
+    sudo -n pkill -x khoji 2>/dev/null || true
+    return 0
+}
+
+if [ "$1" = clean ]; then
+    clean_up
+    echo "clean: nothing of khoji's is left behind."
+    exit 0
+fi
+
+TIME=""
+if [ "$1" = time ]; then TIME=1; shift; fi
+demo=$1
+if [ "$demo" != shell ] && ! demos | grep -q "^  $demo "; then
+    echo "There is no demo called '$demo'. These are the demos:"
+    demos
+    exit 1
+fi
+
+# ---- A numbering of programs of the demo's own ----
+# Process numbers (pids) go up all the time on a machine, so a demo would
+# print other numbers on every run. So ./run starts each demo in a new pid
+# namespace: a numbering of its own that starts at 1, the way a container's
+# does. Making one needs root (sudo, with no password: as in the lab); the
+# demo itself then runs as you again (setpriv). Without such a sudo, the demo
+# runs with the machine's own numbers.
+if [ -z "$KHOJI_DEMO" ]; then
+    build
+    build_targets
+    if [ "$demo" != shell ] && sudo -n true 2>/dev/null; then
+        exec sudo -n unshare --pid --fork --kill-child --mount-proc \
+            setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            env -i KHOJI_DEMO=1 HOME="$HOME" PATH="$PATH" TERM="${TERM:-dumb}" \
+            CARGO_TARGET_DIR="$CARGO_TARGET_DIR" bash "$CODE/run" ${TIME:+time} "$demo"
+    fi
+fi
+
+# ---- What the demos use ----
+export PATH="$BIN:$PATH" # khoji, by name
+export -n CARGO_TARGET_DIR # the demos' programs need not see it
+# sudo keeps this PATH, so that `sudo khoji` finds khoji too.
+sudo() { command sudo env "PATH=$PATH" "$@"; }
+export -f sudo
+
+if [ "$demo" = shell ]; then
+    echo "A shell in the lab, in ~/lab. Type exit to leave it."
+    cd "$LAB"
+    exec bash -l
+fi
+
+# Show text with the home folder written as ~, and the code folder as ~/khoji.
+tidy() {
+    sed -e "s|$CARGO_TARGET_DIR|~/khoji/target|g" -e "s|$CODE|~/khoji|g" -e "s|$HOME|~|g" \
+        -e 's/^bash: line [0-9]*: /bash: /'
+}
+
+# Run one command the way you would type it, and show it and what it prints.
+show() {
+    echo "\$ $*" | tidy
+    local t0=$EPOCHREALTIME
+    bash -c "$*" 2>&1 | tidy || true
+    if [ -n "$TIME" ]; then
+        local us=$((${EPOCHREALTIME/./} - ${t0/./}))
+        printf '(%d.%03d s)\n' $((us / 1000000)) $((us / 1000 % 1000))
+    fi
+}
+
+# Like show, but nothing is shown (for setting things up).
+quietly() {
+    bash -c "$*" >/dev/null 2>&1 || true
+}
+
+# Print a line of explanation into the output.
+say() {
+    echo "# $*"
+}
+
+# If a demo goes wrong, or you press Ctrl-C, its own `tidy_up` runs anyway.
+finish() {
+    trap - EXIT
+    if declare -F tidy_up >/dev/null; then tidy_up >/dev/null 2>&1 || true; fi
+}
+trap finish EXIT
+
+cd "$LAB"
+unset OLDPWD # bash would hand the code folder to every program as OLDPWD
+source "$CODE/demos/$demo.sh"

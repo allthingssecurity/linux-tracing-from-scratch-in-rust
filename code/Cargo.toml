@@ -1,0 +1,8 @@
+[package]
+name = "khoji"
+version = "0.1.0"
+edition = "2024"
+description = "A tracker: watch another program run, from its system calls to its own functions"
+
+# No dependencies: only Rust's standard library.
+[dependencies]
