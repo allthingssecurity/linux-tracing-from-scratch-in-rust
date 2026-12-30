@@ -40,6 +40,10 @@ pub struct Tracer {
     /// --registers CALL: show the registers at the stops of this call.
     pub registers: String,
     pub follow: bool,
+    /// --filter: the calls the program stops at; and the numbers the
+    /// kernel's filter stops it at (those, and any khoji needs itself).
+    pub filter: Vec<String>,
+    pub stop_at: Vec<u64>,
     pub calls: u64,
     pub stops: u64,
     /// The first program's exit status, for khoji's own.
@@ -55,23 +59,26 @@ pub fn trace(args: &[String]) -> io::Result<i32> {
 
 impl Tracer {
     pub fn new(opts: &[(String, String)]) -> io::Result<Tracer> {
-        let tracer = Tracer {
+        let mut tracer = Tracer {
             programs: HashMap::new(),
             first: 0,
             name: String::new(),
             end: String::new(),
             registers: value(opts, "--registers").unwrap_or_default(),
             follow: value(opts, "--follow").is_some(),
+            filter: Vec::new(),
+            stop_at: Vec::new(),
             calls: 0,
             stops: 0,
             code: 0,
         };
+        tracer.set_filter(opts)?;
         Ok(tracer)
     }
 
     /// Start the program, stopped; make khoji's settings; let it go on.
     pub fn start(&mut self, program: &[String]) -> io::Result<()> {
-        let pid = sys::spawn(program)?;
+        let pid = sys::spawn(program, &self.filter_program())?;
         self.first = pid;
         self.name = program[0].rsplit('/').next().unwrap_or("").to_string();
         self.programs.insert(pid, Program { started: true, ..Program::default() });
@@ -85,6 +92,9 @@ impl Tracer {
         let mut options = sys::TRACESYSGOOD | sys::TRACEEXEC;
         if self.follow {
             options |= sys::TRACEFORK | sys::TRACEVFORK | sys::TRACECLONE;
+        }
+        if !self.filter.is_empty() {
+            options |= sys::TRACESECCOMP;
         }
         options
     }
@@ -111,8 +121,8 @@ impl Tracer {
 
     /// The last line: how the program ended, and how many calls it made.
     fn done(&self) {
-        let calls = count(self.calls as usize, "system call");
-        say(&format!("DONE {} ended, {}; {calls}", self.name, self.end));
+        let (calls, stops) = (count(self.calls as usize, "system call"), count(self.stops as usize, "stop"));
+        say(&format!("DONE {} ended, {}; {calls} seen, {stops}", self.name, self.end));
     }
 
     /// Print a line about program `pid`. A line about another program than
@@ -149,7 +159,8 @@ impl Tracer {
         let mut give = 0;
         // A system call stop is marked with 0x80 (TRACESYSGOOD). A filter
         // (chapter 5) stops the program with an event instead: SECCOMP.
-        if signal == sys::SIGTRAP | 0x80 {
+        let seccomp = signal == sys::SIGTRAP && event == sys::EVENT_SECCOMP;
+        if signal == sys::SIGTRAP | 0x80 || seccomp {
             self.system_call(pid)?;
         } else if signal == sys::SIGTRAP && event != sys::EVENT_EXEC && event != 0 {
             return self.event(pid, event);
@@ -169,7 +180,8 @@ impl Tracer {
     /// at the calls khoji asked for; in between it runs freely (PTRACE_CONT),
     /// except to the exit stop of the call it is in.
     pub fn go_on(&mut self, pid: i32, signal: i32) -> io::Result<()> {
-        let how = sys::PTRACE_SYSCALL;
+        let in_call = self.programs.get(&pid).is_some_and(|p| p.call.is_some());
+        let how = if self.filter.is_empty() || in_call { sys::PTRACE_SYSCALL } else { sys::PTRACE_CONT };
         match sys::resume(pid, how, signal) {
             Err(e) if e.raw_os_error() == Some(3) => Ok(()), // ESRCH: it was killed meanwhile
             other => other,
@@ -181,6 +193,7 @@ impl Tracer {
         let info = sys::syscall_info(pid)?;
         match info.op {
             sys::ENTRY => self.entry(pid, &info),
+            sys::SECCOMP_STOP => self.entry(pid, &info),
             sys::EXIT => self.exit(pid, &info),
             _ => Ok(()),
         }
@@ -226,6 +239,10 @@ impl Tracer {
     /// Show one call's line, unless the filter (chapter 5) or khoji record
     /// (chapter 11) leaves it out.
     fn show_call(&self, pid: i32, line: &str) {
+        let name = line.split('(').next().unwrap_or("");
+        if !self.filter.is_empty() && !self.filter.iter().any(|f| f == name) {
+            return;
+        }
         self.tell(pid, &format!("CALL {line}"));
     }
 

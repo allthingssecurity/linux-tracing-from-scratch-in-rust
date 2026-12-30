@@ -172,6 +172,11 @@ pub fn argument_count(name: &str) -> usize {
     CALLS.iter().find(|c| c.1 == name).map_or(6, |c| c.2)
 }
 
+/// A system call's number, from its name: 257 for "openat".
+pub fn call_number(name: &str) -> Option<u64> {
+    CALLS.iter().find(|c| c.1 == name).map(|c| c.0)
+}
+
 /// The flags of openat (from the kernel's include/uapi/asm-generic/fcntl.h:
 /// x86-64 uses the generic values). In octal, as C writes them.
 pub const OPEN_FLAGS: &[(u64, &str)] = &[
@@ -253,3 +258,15 @@ pub fn hex_or_number(value: u64) -> String {
     let signed = value as i64;
     if (-4096..0x1_0000).contains(&signed) { signed.to_string() } else { format!("{value:#x}") }
 }
+
+/// What a seccomp filter checks first: is this an x86-64 system call?
+/// (AUDIT_ARCH_X86_64, from <linux/audit.h>.) A program may also make
+/// x32 calls: the same arch, with 0x40000000 added to the number; khoji
+/// lets them run, as no number of khoji's has that bit.
+pub const AUDIT_ARCH: u32 = 0xc000_003e;
+
+/// The processor's name, as khoji writes it.
+pub const NAME: &str = "x86-64";
+
+/// The seccomp system call.
+pub const SECCOMP: i64 = 317;

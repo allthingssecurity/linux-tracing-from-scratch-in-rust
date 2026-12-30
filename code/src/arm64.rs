@@ -137,6 +137,11 @@ pub fn argument_count(name: &str) -> usize {
     CALLS.iter().find(|c| c.1 == name).map_or(6, |c| c.2)
 }
 
+/// A system call's number, from its name: 56 for "openat".
+pub fn call_number(name: &str) -> Option<u64> {
+    CALLS.iter().find(|c| c.1 == name).map(|c| c.0)
+}
+
 /// The flags of openat (from the kernel's include/uapi/asm-generic/fcntl.h,
 /// with the four that arm64 changes in arch/arm64/include/uapi/asm/fcntl.h:
 /// O_DIRECTORY, O_NOFOLLOW, O_DIRECT, O_LARGEFILE). In octal, as C writes them.
@@ -201,3 +206,13 @@ pub fn hex_or_number(value: u64) -> String {
     let signed = value as i64;
     if (-4096..0x1_0000).contains(&signed) { signed.to_string() } else { format!("{value:#x}") }
 }
+
+/// What a seccomp filter checks first: is this an arm64 system call?
+/// (AUDIT_ARCH_AARCH64, from <linux/audit.h>.)
+pub const AUDIT_ARCH: u32 = 0xc000_00b7;
+
+/// The processor's name, as khoji writes it.
+pub const NAME: &str = "arm64";
+
+/// The seccomp system call.
+pub const SECCOMP: i64 = 277;

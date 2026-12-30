@@ -29,6 +29,9 @@ Chapter 3
 Chapter 4
   family    a program with two children and a thread, each call tagged
   attach    joining a program that is already running: refused, then allowed
+Chapter 5
+  slow      100,000 one-byte copies: alone, under khoji, and with a filter
+  filter    the filter khoji gives the kernel, and a family seen through it
 END
 }
 

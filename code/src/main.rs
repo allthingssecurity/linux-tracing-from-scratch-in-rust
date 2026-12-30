@@ -13,6 +13,7 @@ mod arch;
 mod attach;
 mod decode;
 mod family;
+mod filter;
 mod memory;
 mod stops;
 mod sys;
@@ -27,6 +28,8 @@ const USAGE: &str = "usage: khoji COMMAND ...
       --registers CALL        also show the registers at the stops of CALL
       --follow                also follow its children and threads
   khoji attach PID            join a running program and show its calls
+      --filter CALL,CALL      stop the program only at these calls
+      --show-filter           and show the seccomp filter that does it
 ";
 
 /// Print one of khoji's lines, `khoji: WORD details`, to stderr (as strace
@@ -50,11 +53,24 @@ pub fn fail(message: &str) -> ! {
 /// "1 thread", "2 threads": a count with its word.
 pub fn count(n: usize, word: &str) -> String {
     let s = if n == 1 { "" } else { "s" };
-    format!("{n} {word}{s}")
+    format!("{} {word}{s}", thousands(n as u64))
+}
+
+/// A number with commas between the thousands: 200,113.
+pub fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// khoji's own options that come with a value: `--filter openat,write`.
-const WITH_VALUE: &[&str] = &["--registers"];
+const WITH_VALUE: &[&str] = &["--registers", "--filter"];
 
 /// The options before the program, as (name, value) pairs, and then the
 /// program with its own arguments.

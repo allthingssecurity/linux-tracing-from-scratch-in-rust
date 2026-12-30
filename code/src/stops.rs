@@ -15,7 +15,7 @@ fn call_number(pid: i32) -> io::Result<u64> {
 }
 
 pub fn run(program: &[String]) -> io::Result<i32> {
-    let pid = sys::spawn(program)?;
+    let pid = sys::spawn(program, &[])?;
     let name = program[0].rsplit('/').next().unwrap_or("");
     say(&format!("START {name} as pid {pid}, stopped by SIGSTOP before it begins (status 0x137f)"));
     // Mark system call stops with 0x80 (TRACESYSGOOD), stop at execve

@@ -35,6 +35,11 @@ mod c {
             remote_count: u64,
             flags: u64,
         ) -> isize;
+        /// prctl(option, ...): settings of this program itself.
+        pub fn prctl(option: i32, ...) -> i32;
+        /// syscall(number, ...): any system call by its number, for the
+        /// calls glibc has no function for (seccomp, perf_event_open).
+        pub fn syscall(number: i64, ...) -> i64;
     }
 
     /// Where some bytes are, and how many: C's struct iovec.
@@ -48,6 +53,7 @@ pub use c::{IoVec, process_vm_readv};
 
 // The ptrace requests khoji uses (from <linux/ptrace.h>).
 const PTRACE_TRACEME: u32 = 0;
+pub const PTRACE_CONT: u32 = 7;
 pub const PTRACE_SYSCALL: u32 = 24;
 const PTRACE_SETOPTIONS: u32 = 0x4200;
 const PTRACE_GETEVENTMSG: u32 = 0x4201;
@@ -62,6 +68,7 @@ pub const TRACEFORK: u64 = 0x2; // stop at fork, and trace the child too
 pub const TRACEVFORK: u64 = 0x4; // the same for vfork
 pub const TRACECLONE: u64 = 0x8; // the same for clone (threads)
 pub const TRACEEXEC: u64 = 0x10; // stop at a successful execve
+pub const TRACESECCOMP: u64 = 0x80; // stop when a seccomp filter says so
 pub const EXITKILL: u64 = 0x10_0000; // if khoji ends, end the program too
 
 // Events: why the program stopped, in the third byte of the status word.
@@ -69,6 +76,7 @@ pub const EVENT_FORK: i32 = 1;
 pub const EVENT_VFORK: i32 = 2;
 pub const EVENT_CLONE: i32 = 3;
 pub const EVENT_EXEC: i32 = 4;
+pub const EVENT_SECCOMP: i32 = 7;
 pub const EVENT_STOP: i32 = 128;
 
 // Signals (the same numbers on arm64 and x86-64).
@@ -271,7 +279,7 @@ pub fn same_addresses() {
 /// traces, and return its pid. The child asks to be traced, then stops
 /// itself before it runs anything of the program, so that khoji can make
 /// its settings first. Then khoji lets it go on, and it runs the program.
-pub fn spawn(program: &[String]) -> io::Result<i32> {
+pub fn spawn(program: &[String], filter: &[Instruction]) -> io::Result<i32> {
     // Everything the child needs is made now: after fork, the child must
     // not allocate memory (the copy of khoji in it is only half there).
     let name = program.first().ok_or(io::Error::other("which program?"))?;
@@ -285,6 +293,9 @@ pub fn spawn(program: &[String]) -> io::Result<i32> {
             same_addresses();
             c::ptrace(PTRACE_TRACEME, 0, 0u64, 0u64);
             c::raise(SIGSTOP);
+            if !filter.is_empty() {
+                install_filter(filter);
+            }
             c::execv(path.as_ptr(), argv.as_ptr());
             c::_exit(127); // execv failed
         }
@@ -295,6 +306,40 @@ pub fn spawn(program: &[String]) -> io::Result<i32> {
         return Err(io::Error::other(format!("the child did not stop as planned (status {word:#x})")));
     }
     Ok(pid)
+}
+
+/// One instruction of a seccomp filter: a small program, in the language
+/// of BPF, that the kernel runs at each system call (struct sock_filter).
+#[repr(C)]
+pub struct Instruction {
+    pub code: u16,
+    /// Where to jump if the test is true, and if it is false: how many
+    /// instructions to skip.
+    pub jump_true: u8,
+    pub jump_false: u8,
+    pub value: u32,
+}
+
+/// A whole filter: how many instructions, and where they are (struct sock_fprog).
+#[repr(C)]
+struct Filter {
+    len: u16,
+    instructions: *const Instruction,
+}
+
+/// In the child, before execv: put the filter on this program and all it runs.
+/// First the child gives up gaining rights from the programs it runs
+/// (PR_SET_NO_NEW_PRIVS, 38): only then may a program without root set
+/// a filter. Then seccomp(SECCOMP_SET_MODE_FILTER, 0, filter).
+fn install_filter(filter: &[Instruction]) {
+    let whole = Filter { len: filter.len() as u16, instructions: filter.as_ptr() };
+    unsafe {
+        if c::prctl(38, 1u64, 0u64, 0u64, 0u64) != 0
+            || c::syscall(crate::arch::SECCOMP, 1u64, 0u64, &whole) != 0
+        {
+            c::_exit(126); // the child cannot print here, so it ends with 126
+        }
+    }
 }
 
 /// Read one set of the stopped program's registers (a "regset", named by
@@ -319,6 +364,7 @@ pub struct CallInfo {
 }
 pub const ENTRY: u8 = 1;
 pub const EXIT: u8 = 2;
+pub const SECCOMP_STOP: u8 = 3;
 
 /// The 8-byte number at `at` in `bytes`.
 fn word(bytes: &[u8], at: usize) -> u64 {
