@@ -32,6 +32,12 @@ pub struct Program {
     pub started: bool,
     pub held: bool,
     pub waiting: bool,
+    /// For khoji record: the programs it ran, the files it opened, the
+    /// places it connected to, and the system files it opened.
+    pub ran: Vec<String>,
+    pub opened: Vec<String>,
+    pub connected: Vec<String>,
+    pub system_files: usize,
 }
 
 pub struct Tracer {
@@ -50,6 +56,10 @@ pub struct Tracer {
     /// --fail CALL=ERROR and --answer CALL=NUMBER, until they are used.
     pub fails: Vec<(String, i32)>,
     pub answers: Vec<(String, i64)>,
+    /// khoji record: no line per call; notes for the story at the end.
+    pub record: bool,
+    pub order: Vec<i32>,
+    pub finished: HashMap<i32, Program>,
     pub calls: u64,
     pub stops: u64,
     /// The first program's exit status, for khoji's own.
@@ -76,6 +86,9 @@ impl Tracer {
             stop_at: Vec::new(),
             fails: Vec::new(),
             answers: Vec::new(),
+            record: false,
+            order: Vec::new(),
+            finished: HashMap::new(),
             calls: 0,
             stops: 0,
             code: 0,
@@ -91,6 +104,7 @@ impl Tracer {
         self.first = pid;
         self.name = program[0].rsplit('/').next().unwrap_or("").to_string();
         self.programs.insert(pid, Program { started: true, ..Program::default() });
+        self.order.push(pid);
         sys::set_options(pid, self.ptrace_options() | sys::EXITKILL)?;
         self.go_on(pid, 0)
     }
@@ -124,6 +138,7 @@ impl Tracer {
                 Status::Stopped(signal, event) => self.stopped(pid, signal, event)?,
             }
         }
+        self.tree();
         self.done();
         Ok(self.code)
     }
@@ -155,6 +170,9 @@ impl Tracer {
         }
         // Its children that are kept stopped need not wait for it any more.
         self.release(pid)?;
+        if self.record {
+            self.finished.insert(pid, program);
+        }
         Ok(())
     }
 
@@ -243,6 +261,7 @@ impl Tracer {
         decode::after(pid, &call.name, &call.args, answer, &mut call.texts);
         let text = decode::answer(&call.name, answer, is_error);
         self.show_call(pid, &decode::line(&call.name, &call.texts, &text));
+        self.note(pid, &call, answer, is_error);
         Ok(())
     }
 
@@ -251,6 +270,9 @@ impl Tracer {
     fn show_call(&self, pid: i32, line: &str) {
         let name = line.split('(').next().unwrap_or("");
         if !self.filter.is_empty() && !self.filter.iter().any(|f| f == name) {
+            return;
+        }
+        if self.record {
             return;
         }
         self.tell(pid, &format!("CALL {line}"));

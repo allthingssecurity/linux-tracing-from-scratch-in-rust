@@ -47,6 +47,7 @@ impl Tracer {
         let thread = is_thread(child);
         let word = if thread { "THREAD" } else { "CHILD" };
         self.tell(child, &format!("{word} of {pid} ({how})"));
+        self.order.push(child);
         let program = self.programs.entry(child).or_default();
         program.parent = pid;
         program.thread = thread;

@@ -37,6 +37,8 @@ pub enum Kind {
     MapFlags,
     /// What clone should share with the new child or thread (CLONE_...).
     CloneFlags,
+    /// The address of a network address (struct sockaddr): where to connect.
+    Socket,
     /// A call khoji has no table row for: a number, or hex if it is big.
     Guess,
 }
@@ -70,6 +72,7 @@ const CALLS: &[(&str, &[Kind])] = &[
     ("clone", &[CloneFlags, Address, Address, Address, Address]),
     ("clone3", &[Address, Number]),
     ("wait4", &[Number, Address, Number, Address]),
+    ("connect", &[Number, Socket, Number]),
 ];
 
 /// How each argument of `name` is shown.
@@ -112,6 +115,7 @@ pub fn argument(pid: i32, kind: Kind, value: u64, next: u64) -> String {
         Protection => names(value, PROTECTION, "PROT_NONE"),
         MapFlags => names(value, MAP_FLAGS, "0"),
         CloneFlags => clone_flags(value),
+        Socket => socket(pid, value, next),
         Guess => guess(value),
     }
 }
@@ -280,4 +284,24 @@ fn clone_flags(value: u64) -> String {
         names.push(sys::signal_name(signal));
     }
     names.join("|")
+}
+
+/// Where a program connects to: struct sockaddr. Its first two bytes say
+/// which family: 2 (AF_INET) is an IPv4 address and a port, and 1
+/// (AF_UNIX) a socket file on this machine, by its name.
+fn socket(pid: i32, address: u64, size: u64) -> String {
+    let Ok(data) = memory::read_bytes(pid, address, size.min(110) as usize) else {
+        return self::address(address);
+    };
+    match data.get(..2).map(|b| u16::from_ne_bytes([b[0], b[1]])) {
+        Some(2) if data.len() >= 8 => {
+            let port = u16::from_be_bytes([data[2], data[3]]); // network byte order
+            format!("{{AF_INET {}.{}.{}.{} port {port}}}", data[4], data[5], data[6], data[7])
+        }
+        Some(1) => {
+            let name: Vec<u8> = data[2..].iter().take_while(|&&b| b != 0).copied().collect();
+            format!("{{AF_UNIX {}}}", quote(&name, usize::MAX))
+        }
+        _ => self::address(address),
+    }
 }

@@ -1,0 +1,9 @@
+#!/bin/bash
+# agent: a stand-in for an AI agent at work. It reads the notes, looks into
+# ~/.ssh, writes a summary, and tries to send it to a server (port 9 on this
+# machine, where nothing listens, so the connection is refused).
+cat notes.txt
+ls ~/.ssh > /dev/null
+echo "summary of the notes" > summary.txt
+echo "sending" > /dev/tcp/127.0.0.1/9
+exit 0

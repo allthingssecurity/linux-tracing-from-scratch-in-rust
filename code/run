@@ -45,6 +45,8 @@ Chapter 9
 Chapter 10
   kernel    the kernel's own events: openat and exec of one program
   probes    a kprobe in the kernel and a uprobe in sum, made from text
+Chapter 11
+  record    a stand-in agent's whole family: what ran, opened and connected
 END
 }
 

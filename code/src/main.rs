@@ -22,6 +22,7 @@ mod kernel;
 mod library;
 mod memory;
 mod profile;
+mod record;
 mod stops;
 mod sys;
 mod trace;
@@ -51,6 +52,7 @@ const USAGE: &str = "usage: khoji COMMAND ...
       --kprobe 'FUNCTION ARGS'  also a probe at the start of a kernel function
       --uprobe FUNCTION       a probe at the start and end of a function of PROGRAM
       --raw                   print the kernel's lines as they are
+  khoji record PROGRAM ...    follow PROGRAM's whole family: what ran, opened, connected
 ";
 
 /// Print one of khoji's lines, `khoji: WORD details`, to stderr (as strace
@@ -129,6 +131,7 @@ fn main() {
         "lib" => library::lib(rest),
         "profile" => profile::profile(rest),
         "kernel" => kernel::kernel(rest),
+        "record" => record::record(rest),
         _ => fail(USAGE.trim_end()),
     };
     // khoji ends with the traced program's exit status, so that a script
