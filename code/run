@@ -20,6 +20,9 @@ demos() {
     cat <<'END'
 Chapter 1
   proc      a sleeping program's card in /proc, read by cat and by khoji look
+Chapter 2
+  stops     every stop of a program that does nothing, and the status word
+  counts    how many system calls three programs make before they end
 END
 }
 
