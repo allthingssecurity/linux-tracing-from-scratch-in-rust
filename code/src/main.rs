@@ -10,14 +10,19 @@ mod look;
 #[cfg_attr(target_arch = "x86_64", path = "x86_64.rs")]
 #[cfg_attr(not(target_arch = "x86_64"), path = "arm64.rs")]
 mod arch;
+mod decode;
+mod memory;
 mod stops;
 mod sys;
+mod trace;
 
 use std::io::Write;
 
 const USAGE: &str = "usage: khoji COMMAND ...
   khoji look PID              what /proc says about a running program
   khoji run PROGRAM ...       run PROGRAM and name every stop
+  khoji trace PROGRAM ...     run PROGRAM and show each system call it makes
+      --registers CALL        also show the registers at the stops of CALL
 ";
 
 /// Print one of khoji's lines, `khoji: WORD details`, to stderr (as strace
@@ -25,6 +30,11 @@ const USAGE: &str = "usage: khoji COMMAND ...
 /// whole line, so that it never mixes with the program's output.
 pub fn say(line: &str) {
     let _ = std::io::stderr().write_all(format!("khoji: {line}\n").as_bytes());
+}
+
+/// The same for a line about program `pid`: `khoji 5: WORD details`.
+pub fn say_for(pid: i32, line: &str) {
+    let _ = std::io::stderr().write_all(format!("khoji {pid}: {line}\n").as_bytes());
 }
 
 /// Print a message and stop khoji.
@@ -39,12 +49,39 @@ pub fn count(n: usize, word: &str) -> String {
     format!("{n} {word}{s}")
 }
 
+/// khoji's own options that come with a value: `--filter openat,write`.
+const WITH_VALUE: &[&str] = &["--registers"];
+
+/// The options before the program, as (name, value) pairs, and then the
+/// program with its own arguments.
+pub fn options(args: &[String]) -> (Vec<(String, String)>, Vec<String>) {
+    let mut opts = Vec::new();
+    let mut i = 0;
+    while i < args.len() && args[i].starts_with("--") {
+        let name = args[i].clone();
+        let mut value = String::new();
+        if WITH_VALUE.contains(&name.as_str()) {
+            i += 1;
+            value = args.get(i).cloned().unwrap_or_default();
+        }
+        opts.push((name, value));
+        i += 1;
+    }
+    (opts, args[i..].to_vec())
+}
+
+/// The value of option `name`, if it was given.
+pub fn value(opts: &[(String, String)], name: &str) -> Option<String> {
+    opts.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str).unwrap_or("") {
         "look" => look::look(rest.first().map(String::as_str).unwrap_or("")).map(|()| 0),
         "run" => stops::run(rest),
+        "trace" => trace::trace(rest),
         _ => fail(USAGE.trim_end()),
     };
     // khoji ends with the traced program's exit status, so that a script

@@ -1,0 +1,211 @@
+//! khoji trace PROGRAM: run a program and show each system call it makes,
+//! with its arguments and its answer, the way strace does.
+use crate::arch;
+use crate::decode;
+use crate::sys::{self, Status};
+use crate::{count, options, say, say_for, value};
+use std::collections::HashMap;
+use std::io;
+
+/// A system call, between its entry stop and its exit stop.
+pub struct Call {
+    pub name: String,
+    pub args: [u64; 6],
+    /// The arguments as text, made at the entry stop.
+    pub texts: Vec<String>,
+}
+
+/// What khoji keeps about each program it traces.
+#[derive(Default)]
+pub struct Program {
+    /// The call it is in, between the entry stop and the exit stop.
+    pub call: Option<Call>,
+}
+
+pub struct Tracer {
+    pub programs: HashMap<i32, Program>,
+    /// The program khoji started (or joined), its name, and how it ended.
+    pub first: i32,
+    pub name: String,
+    pub end: String,
+    /// --registers CALL: show the registers at the stops of this call.
+    pub registers: String,
+    pub calls: u64,
+    pub stops: u64,
+    /// The first program's exit status, for khoji's own.
+    pub code: i32,
+}
+
+pub fn trace(args: &[String]) -> io::Result<i32> {
+    let (opts, program) = options(args);
+    let mut tracer = Tracer::new(&opts)?;
+    tracer.start(&program)?;
+    tracer.watch()
+}
+
+impl Tracer {
+    pub fn new(opts: &[(String, String)]) -> io::Result<Tracer> {
+        let tracer = Tracer {
+            programs: HashMap::new(),
+            first: 0,
+            name: String::new(),
+            end: String::new(),
+            registers: value(opts, "--registers").unwrap_or_default(),
+            calls: 0,
+            stops: 0,
+            code: 0,
+        };
+        Ok(tracer)
+    }
+
+    /// Start the program, stopped; make khoji's settings; let it go on.
+    pub fn start(&mut self, program: &[String]) -> io::Result<()> {
+        let pid = sys::spawn(program)?;
+        self.first = pid;
+        self.name = program[0].rsplit('/').next().unwrap_or("").to_string();
+        self.programs.insert(pid, Program::default());
+        sys::set_options(pid, self.ptrace_options() | sys::EXITKILL)?;
+        self.go_on(pid, 0)
+    }
+
+    /// What the kernel should stop the program for: system calls, marked
+    /// with 0x80 (TRACESYSGOOD), and a successful execve (TRACEEXEC).
+    pub fn ptrace_options(&self) -> u64 {
+        sys::TRACESYSGOOD | sys::TRACEEXEC
+    }
+
+    /// Wait for stops, one at a time, until every program has ended.
+    /// Returns the first program's exit status.
+    pub fn watch(&mut self) -> io::Result<i32> {
+        while !self.programs.is_empty() {
+            let (pid, word) = sys::wait(-1)?;
+            // A stop, unless the program has ended: that answer is no stop.
+            self.stops += matches!(sys::status(word), Status::Stopped(..)) as u64;
+            match sys::status(word) {
+                Status::Exited(code) => self.ended(pid, format!("exit status {code}"), code)?,
+                // As a shell does: 128 + the signal's number.
+                Status::Killed(number) => {
+                    self.ended(pid, format!("killed by {}", sys::signal_name(number)), 128 + number)?
+                }
+                Status::Stopped(signal, event) => self.stopped(pid, signal, event)?,
+            }
+        }
+        self.done();
+        Ok(self.code)
+    }
+
+    /// The last line: how the program ended, and how many calls it made.
+    fn done(&self) {
+        let calls = count(self.calls as usize, "system call");
+        say(&format!("DONE {} ended, {}; {calls}", self.name, self.end));
+    }
+
+    /// Print a line about program `pid`. A line about another program than
+    /// the one khoji started carries its pid: `khoji 5: ...`.
+    pub fn tell(&self, pid: i32, text: &str) {
+        if pid == self.first {
+            say(text);
+        } else {
+            say_for(pid, text);
+        }
+    }
+
+    /// A program has ended, `how` in words, with exit status `code`.
+    fn ended(&mut self, pid: i32, how: String, code: i32) -> io::Result<()> {
+        if self.programs.remove(&pid).is_none() {
+            return Ok(());
+        }
+        if pid == self.first {
+            self.end = how;
+            self.code = code;
+        }
+        Ok(())
+    }
+
+    /// A program has stopped: say why, and let it go on.
+    fn stopped(&mut self, pid: i32, signal: i32, event: i32) -> io::Result<()> {
+        let mut give = 0;
+        // A system call stop is marked with 0x80 (TRACESYSGOOD). A filter
+        // (chapter 5) stops the program with an event instead: SECCOMP.
+        if signal == sys::SIGTRAP | 0x80 {
+            self.system_call(pid)?;
+        } else if signal == sys::SIGTRAP && event == sys::EVENT_EXEC {
+            // execve has loaded the new program; its exit stop comes next.
+        } else {
+            self.tell(pid, &format!("SIGNAL {} handed on", sys::signal_name(signal)));
+            give = signal;
+        }
+        self.go_on(pid, give)
+    }
+
+    /// Let a stopped program go on to its next system call stop, handing it
+    /// `signal` (0 for none). With a filter (chapter 5), the kernel stops it
+    /// at the calls khoji asked for; in between it runs freely (PTRACE_CONT),
+    /// except to the exit stop of the call it is in.
+    pub fn go_on(&mut self, pid: i32, signal: i32) -> io::Result<()> {
+        let how = sys::PTRACE_SYSCALL;
+        match sys::resume(pid, how, signal) {
+            Err(e) if e.raw_os_error() == Some(3) => Ok(()), // ESRCH: it was killed meanwhile
+            other => other,
+        }
+    }
+
+    /// A system call stop: the kernel says whether it is the entry or the exit.
+    fn system_call(&mut self, pid: i32) -> io::Result<()> {
+        let info = sys::syscall_info(pid)?;
+        match info.op {
+            sys::ENTRY => self.entry(pid, &info),
+            sys::EXIT => self.exit(pid, &info),
+            _ => Ok(()),
+        }
+    }
+
+    /// The program is about to make a call: note which, with what.
+    fn entry(&mut self, pid: i32, info: &sys::CallInfo) -> io::Result<()> {
+        self.calls += 1;
+        let name = arch::call_name(info.number);
+        if name == self.registers {
+            self.show_registers(pid, true, arch::argument_count(&name))?;
+        }
+        let texts = decode::arguments(pid, &name, &info.args);
+        let call = Call { name, args: info.args, texts };
+        // exit and exit_group never come back, so no exit stop follows.
+        if call.name == "exit" || call.name == "exit_group" {
+            self.show_call(pid, &decode::line(&call.name, &call.texts, "?"));
+        }
+        if let Some(program) = self.programs.get_mut(&pid) {
+            program.call = Some(call);
+        }
+        Ok(())
+    }
+
+    /// The call is done: show it with its answer.
+    fn exit(&mut self, pid: i32, info: &sys::CallInfo) -> io::Result<()> {
+        // After khoji joins a running program, the first exit stop can come
+        // without its entry: there is nothing to show for it.
+        let Some(program) = self.programs.get_mut(&pid) else { return Ok(()) };
+        let Some(mut call) = program.call.take() else { return Ok(()) };
+        let (answer, is_error) = (info.answer, info.is_error);
+        if call.name == self.registers {
+            self.show_registers(pid, false, 0)?;
+        }
+        decode::after(pid, &call.name, &call.args, answer, &mut call.texts);
+        let text = decode::answer(&call.name, answer, is_error);
+        self.show_call(pid, &decode::line(&call.name, &call.texts, &text));
+        Ok(())
+    }
+
+    /// Show one call's line, unless the filter (chapter 5) or khoji record
+    /// (chapter 11) leaves it out.
+    fn show_call(&self, pid: i32, line: &str) {
+        self.tell(pid, &format!("CALL {line}"));
+    }
+
+    /// The registers at a stop: those of the call at its entry, x0 at its exit.
+    fn show_registers(&self, pid: i32, entry: bool, count: usize) -> io::Result<()> {
+        let regs = arch::registers(pid)?;
+        let when = if entry { "entry" } else { "exit" };
+        self.tell(pid, &format!("REGISTERS at the {when}: {}", arch::call_registers(&regs, entry, count)));
+        Ok(())
+    }
+}

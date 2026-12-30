@@ -4,6 +4,8 @@
 //! other kind of machine khoji does not build.
 #[cfg(not(all(target_arch = "aarch64", target_os = "linux")))]
 compile_error!("khoji is written for arm64 and x86-64 Linux, and this machine is another kind.");
+use crate::sys;
+use std::io;
 
 /// The system calls khoji knows by name: (number on arm64, name, how many
 /// arguments it takes). The numbers are from the kernel's
@@ -128,4 +130,74 @@ pub fn call_name(number: u64) -> String {
         Some(call) => call.1.to_string(),
         None => format!("call_{number}"),
     }
+}
+
+/// How many arguments a system call takes (6, the most, if khoji does not know).
+pub fn argument_count(name: &str) -> usize {
+    CALLS.iter().find(|c| c.1 == name).map_or(6, |c| c.2)
+}
+
+/// The flags of openat (from the kernel's include/uapi/asm-generic/fcntl.h,
+/// with the four that arm64 changes in arch/arm64/include/uapi/asm/fcntl.h:
+/// O_DIRECTORY, O_NOFOLLOW, O_DIRECT, O_LARGEFILE). In octal, as C writes them.
+pub const OPEN_FLAGS: &[(u64, &str)] = &[
+    (0o100, "O_CREAT"),
+    (0o200, "O_EXCL"),
+    (0o400, "O_NOCTTY"),
+    (0o1000, "O_TRUNC"),
+    (0o2000, "O_APPEND"),
+    (0o4000, "O_NONBLOCK"),
+    (0o10000, "O_DSYNC"),
+    (0o20000, "O_ASYNC"),
+    (0o40000, "O_DIRECTORY"),
+    (0o100000, "O_NOFOLLOW"),
+    (0o200000, "O_DIRECT"),
+    (0o400000, "O_LARGEFILE"),
+    (0o1000000, "O_NOATIME"),
+    (0o2000000, "O_CLOEXEC"),
+    (0o4000000, "__O_SYNC"),
+    (0o10000000, "O_PATH"),
+];
+
+/// The processor's registers as the kernel hands them over (struct
+/// user_pt_regs): x0 to x30, then sp (the stack pointer), pc (the address
+/// of the next instruction) and pstate (flags; khoji does not use them).
+#[derive(Clone, Default)]
+pub struct Regs {
+    pub x: [u64; 31],
+}
+
+/// NT_PRSTATUS: the regset with the general registers.
+const NT_PRSTATUS: u32 = 1;
+
+/// Read the registers of a stopped program: 34 numbers of 8 bytes.
+pub fn registers(pid: i32) -> io::Result<Regs> {
+    let mut bytes = [0u8; 34 * 8];
+    sys::get_regset(pid, NT_PRSTATUS, &mut bytes)?;
+    let word = |i: usize| u64::from_ne_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
+    let mut regs = Regs::default();
+    for (i, x) in regs.x.iter_mut().enumerate() {
+        *x = word(i);
+    }
+    Ok(regs)
+}
+
+/// The registers a system call uses on arm64: the program puts the call's
+/// number in x8 and its arguments in x0 to x5, then runs `svc #0`; the
+/// kernel puts the answer in x0, over the first argument.
+pub fn call_registers(regs: &Regs, entry: bool, count: usize) -> String {
+    if !entry {
+        return format!("x0 {}", hex_or_number(regs.x[0]));
+    }
+    let mut text = format!("x8 {}", regs.x[8]);
+    for (i, value) in regs.x.iter().take(count).enumerate() {
+        text.push_str(&format!(", x{i} {}", hex_or_number(*value)));
+    }
+    text
+}
+
+/// Small numbers in decimal, big ones (addresses) in hex, negative ones with a minus.
+pub fn hex_or_number(value: u64) -> String {
+    let signed = value as i64;
+    if (-4096..0x1_0000).contains(&signed) { signed.to_string() } else { format!("{value:#x}") }
 }

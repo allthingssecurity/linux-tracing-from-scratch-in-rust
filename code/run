@@ -23,6 +23,9 @@ Chapter 1
 Chapter 2
   stops     every stop of a program that does nothing, and the status word
   counts    how many system calls three programs make before they end
+Chapter 3
+  hello     the calls of hello, decoded; the registers at one stop
+  compare   khoji and strace side by side: the same calls in the same order
 END
 }
 

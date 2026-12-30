@@ -3,6 +3,8 @@
 //! breakpoint instruction. arm64.rs has the same for 64-bit ARM machines.
 #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
 compile_error!("khoji is written for arm64 and x86-64 Linux, and this machine is another kind.");
+use crate::sys;
+use std::io;
 
 /// The system calls khoji knows by name: (number on x86-64, name, how many
 /// arguments it takes). The numbers are from the kernel's
@@ -163,4 +165,91 @@ pub fn call_name(number: u64) -> String {
         Some(call) => call.1.to_string(),
         None => format!("call_{number}"),
     }
+}
+
+/// How many arguments a system call takes (6, the most, if khoji does not know).
+pub fn argument_count(name: &str) -> usize {
+    CALLS.iter().find(|c| c.1 == name).map_or(6, |c| c.2)
+}
+
+/// The flags of openat (from the kernel's include/uapi/asm-generic/fcntl.h:
+/// x86-64 uses the generic values). In octal, as C writes them.
+pub const OPEN_FLAGS: &[(u64, &str)] = &[
+    (0o100, "O_CREAT"),
+    (0o200, "O_EXCL"),
+    (0o400, "O_NOCTTY"),
+    (0o1000, "O_TRUNC"),
+    (0o2000, "O_APPEND"),
+    (0o4000, "O_NONBLOCK"),
+    (0o10000, "O_DSYNC"),
+    (0o20000, "O_ASYNC"),
+    (0o40000, "O_DIRECT"),
+    (0o100000, "O_LARGEFILE"),
+    (0o200000, "O_DIRECTORY"),
+    (0o400000, "O_NOFOLLOW"),
+    (0o1000000, "O_NOATIME"),
+    (0o2000000, "O_CLOEXEC"),
+    (0o4000000, "__O_SYNC"),
+    (0o10000000, "O_PATH"),
+];
+
+/// The registers khoji uses, from the kernel's struct user_regs_struct. x
+/// holds them in the order in which a function gets its arguments: rdi,
+/// rsi, rdx, rcx, r8, r9 (so x[0] and x[1] are the first two arguments, as
+/// on arm64), then rax (a function's answer), rbx, rbp (the frame
+/// pointer), r10 to r15. `number` is orig_rax: the system call's number.
+#[derive(Clone, Default)]
+pub struct Regs {
+    pub x: [u64; 15],
+    pub number: u64,
+}
+
+/// The names of the registers in x, in khoji's order.
+const NAMES: [&str; 15] =
+    ["rdi", "rsi", "rdx", "rcx", "r8", "r9", "rax", "rbx", "rbp", "r10", "r11", "r12", "r13", "r14", "r15"];
+
+/// Where each register of x is in struct user_regs_struct (27 numbers of
+/// 8 bytes: r15 r14 r13 r12 rbp rbx r11 r10 r9 r8 rax rcx rdx rsi rdi
+/// orig_rax rip cs eflags rsp ss, then the segment registers).
+const PLACES: [usize; 15] = [14, 13, 12, 11, 9, 8, 10, 5, 4, 7, 6, 3, 2, 1, 0];
+
+/// Which register of x holds an answer: rax.
+pub const ANSWER: usize = 6;
+
+/// NT_PRSTATUS: the regset with the general registers.
+const NT_PRSTATUS: u32 = 1;
+
+/// Read the registers of a stopped program: 27 numbers of 8 bytes.
+pub fn registers(pid: i32) -> io::Result<Regs> {
+    let mut bytes = [0u8; 27 * 8];
+    sys::get_regset(pid, NT_PRSTATUS, &mut bytes)?;
+    let word = |i: usize| u64::from_ne_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
+    let mut regs = Regs::default();
+    for (x, place) in regs.x.iter_mut().zip(PLACES) {
+        *x = word(place);
+    }
+    regs.number = word(15);
+    Ok(regs)
+}
+
+/// The registers a system call uses on x86-64: the program puts the call's
+/// number in rax and its arguments in rdi, rsi, rdx, r10, r8 and r9 (r10,
+/// not rcx: the `syscall` instruction itself writes rcx), then runs
+/// `syscall`. The kernel keeps the number in orig_rax, and puts the
+/// answer in rax.
+pub fn call_registers(regs: &Regs, entry: bool, count: usize) -> String {
+    if !entry {
+        return format!("rax {}", hex_or_number(regs.x[ANSWER]));
+    }
+    let mut text = format!("orig_rax {}", regs.number);
+    for &i in [0, 1, 2, 9, 4, 5].iter().take(count) {
+        text.push_str(&format!(", {} {}", NAMES[i], hex_or_number(regs.x[i])));
+    }
+    text
+}
+
+/// Small numbers in decimal, big ones (addresses) in hex, negative ones with a minus.
+pub fn hex_or_number(value: u64) -> String {
+    let signed = value as i64;
+    if (-4096..0x1_0000).contains(&signed) { signed.to_string() } else { format!("{value:#x}") }
 }

@@ -25,13 +25,33 @@ mod c {
         pub fn ptrace(request: u32, ...) -> i64;
         /// waitpid(pid, status, options): wait until a child changes, and say how.
         pub fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+        /// process_vm_readv(pid, here, count, there, count, flags): copy bytes
+        /// out of another program's memory, in one call.
+        pub fn process_vm_readv(
+            pid: i32,
+            local: *const IoVec,
+            local_count: u64,
+            remote: *const IoVec,
+            remote_count: u64,
+            flags: u64,
+        ) -> isize;
+    }
+
+    /// Where some bytes are, and how many: C's struct iovec.
+    #[repr(C)]
+    pub struct IoVec {
+        pub base: *mut u8,
+        pub len: usize,
     }
 }
+pub use c::{IoVec, process_vm_readv};
 
 // The ptrace requests khoji uses (from <linux/ptrace.h>).
 const PTRACE_TRACEME: u32 = 0;
 pub const PTRACE_SYSCALL: u32 = 24;
 const PTRACE_SETOPTIONS: u32 = 0x4200;
+const PTRACE_GETREGSET: u32 = 0x4204;
+const PTRACE_GET_SYSCALL_INFO: u32 = 0x420e;
 
 // Options: what else the kernel should stop the program for, or do.
 pub const TRACESYSGOOD: u64 = 0x1; // mark system call stops with 0x80
@@ -86,6 +106,66 @@ pub fn signal_name(signal: i32) -> String {
         Some(name) => name.to_string(),
         None => format!("signal {signal}"),
     }
+}
+
+/// The names of the error numbers khoji knows (from <errno.h>).
+const ERRORS: &[(i32, &str)] = &[
+    (1, "EPERM"),
+    (2, "ENOENT"),
+    (3, "ESRCH"),
+    (4, "EINTR"),
+    (5, "EIO"),
+    (6, "ENXIO"),
+    (7, "E2BIG"),
+    (8, "ENOEXEC"),
+    (9, "EBADF"),
+    (10, "ECHILD"),
+    (11, "EAGAIN"),
+    (12, "ENOMEM"),
+    (13, "EACCES"),
+    (14, "EFAULT"),
+    (16, "EBUSY"),
+    (17, "EEXIST"),
+    (18, "EXDEV"),
+    (19, "ENODEV"),
+    (20, "ENOTDIR"),
+    (21, "EISDIR"),
+    (22, "EINVAL"),
+    (23, "ENFILE"),
+    (24, "EMFILE"),
+    (25, "ENOTTY"),
+    (27, "EFBIG"),
+    (28, "ENOSPC"),
+    (29, "ESPIPE"),
+    (30, "EROFS"),
+    (31, "EMLINK"),
+    (32, "EPIPE"),
+    (34, "ERANGE"),
+    (36, "ENAMETOOLONG"),
+    (38, "ENOSYS"),
+    (39, "ENOTEMPTY"),
+    (40, "ELOOP"),
+    (61, "ENODATA"),
+    (88, "ENOTSOCK"),
+    (95, "EOPNOTSUPP"),
+    (98, "EADDRINUSE"),
+    (100, "ENETDOWN"),
+    (101, "ENETUNREACH"),
+    (104, "ECONNRESET"),
+    (110, "ETIMEDOUT"),
+    (111, "ECONNREFUSED"),
+    (113, "EHOSTUNREACH"),
+    (114, "EALREADY"),
+    (115, "EINPROGRESS"),
+];
+
+/// An error number's name and meaning: "ENOENT (No such file or directory)".
+/// The meaning comes from the C library, as `man 3 strerror` gives it.
+pub fn error_text(number: i32) -> String {
+    let name = ERRORS.iter().find(|e| e.0 == number).map_or("E?", |e| e.1);
+    let meaning = io::Error::from_raw_os_error(number).to_string();
+    let meaning = meaning.split(" (os error").next().unwrap_or("");
+    format!("{name} ({meaning})")
 }
 
 /// A C function's answer as a Rust result: a negative number means
@@ -197,4 +277,53 @@ pub fn spawn(program: &[String]) -> io::Result<i32> {
         return Err(io::Error::other(format!("the child did not stop as planned (status {word:#x})")));
     }
     Ok(pid)
+}
+
+/// Read one set of the stopped program's registers (a "regset", named by
+/// `kind`) into `bytes`; returns how many bytes the kernel filled in.
+pub fn get_regset(pid: i32, kind: u32, bytes: &mut [u8]) -> io::Result<usize> {
+    let mut place = IoVec { base: bytes.as_mut_ptr(), len: bytes.len() };
+    ptrace(PTRACE_GETREGSET, pid, kind as u64, &mut place as *mut IoVec as u64)?;
+    Ok(place.len)
+}
+
+/// What PTRACE_GET_SYSCALL_INFO says at a system call stop (struct
+/// ptrace_syscall_info, 88 bytes), and the bytes themselves.
+pub struct CallInfo {
+    /// What kind of stop: 1 entry, 2 exit, 3 seccomp (0: none of these).
+    pub op: u8,
+    /// At an entry: which call, and its six arguments.
+    pub number: u64,
+    pub args: [u64; 6],
+    /// At an exit: the answer, and whether it is an error number.
+    pub answer: i64,
+    pub is_error: bool,
+}
+pub const ENTRY: u8 = 1;
+pub const EXIT: u8 = 2;
+
+/// The 8-byte number at `at` in `bytes`.
+fn word(bytes: &[u8], at: usize) -> u64 {
+    u64::from_ne_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+/// Ask the kernel which system call the program is stopped at, entering or
+/// leaving it, and with which numbers: the same on every kind of processor.
+/// (The kernel answers this only for stops marked by TRACESYSGOOD.)
+pub fn syscall_info(pid: i32) -> io::Result<CallInfo> {
+    let mut bytes = [0u8; 88];
+    ptrace(PTRACE_GET_SYSCALL_INFO, pid, 88, bytes.as_mut_ptr() as u64)?;
+    let mut args = [0u64; 6];
+    for (i, arg) in args.iter_mut().enumerate() {
+        *arg = word(&bytes, 32 + 8 * i);
+    }
+    // Entry and exit share the bytes from 24 on: number or answer, then
+    // the arguments or the error flag.
+    Ok(CallInfo {
+        op: bytes[0],
+        number: word(&bytes, 24),
+        args,
+        answer: word(&bytes, 24) as i64,
+        is_error: bytes[32] != 0,
+    })
 }
