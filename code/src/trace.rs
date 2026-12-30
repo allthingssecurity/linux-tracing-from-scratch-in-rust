@@ -13,6 +13,9 @@ pub struct Call {
     pub args: [u64; 6],
     /// The arguments as text, made at the entry stop.
     pub texts: Vec<String>,
+    /// What khoji changes: an error to fail it with, an answer to give.
+    pub fail: Option<i32>,
+    pub answer: Option<i64>,
 }
 
 /// What khoji keeps about each program it traces.
@@ -44,6 +47,9 @@ pub struct Tracer {
     /// kernel's filter stops it at (those, and any khoji needs itself).
     pub filter: Vec<String>,
     pub stop_at: Vec<u64>,
+    /// --fail CALL=ERROR and --answer CALL=NUMBER, until they are used.
+    pub fails: Vec<(String, i32)>,
+    pub answers: Vec<(String, i64)>,
     pub calls: u64,
     pub stops: u64,
     /// The first program's exit status, for khoji's own.
@@ -68,11 +74,14 @@ impl Tracer {
             follow: value(opts, "--follow").is_some(),
             filter: Vec::new(),
             stop_at: Vec::new(),
+            fails: Vec::new(),
+            answers: Vec::new(),
             calls: 0,
             stops: 0,
             code: 0,
         };
         tracer.set_filter(opts)?;
+        tracer.set_drills(opts)?;
         Ok(tracer)
     }
 
@@ -207,7 +216,8 @@ impl Tracer {
             self.show_registers(pid, true, arch::argument_count(&name))?;
         }
         let texts = decode::arguments(pid, &name, &info.args);
-        let call = Call { name, args: info.args, texts };
+        let call = Call { name, args: info.args, texts, fail: None, answer: None };
+        let call = self.drill_at_entry(pid, call, info)?;
         // exit and exit_group never come back, so no exit stop follows.
         if call.name == "exit" || call.name == "exit_group" {
             self.show_call(pid, &decode::line(&call.name, &call.texts, "?"));
@@ -226,7 +236,7 @@ impl Tracer {
         let Some(program) = self.programs.get_mut(&pid) else { return Ok(()) };
         program.waiting = false;
         let Some(mut call) = program.call.take() else { return Ok(()) };
-        let (answer, is_error) = (info.answer, info.is_error);
+        let (answer, is_error) = self.drill_at_exit(pid, &call, info)?;
         if call.name == self.registers {
             self.show_registers(pid, false, 0)?;
         }

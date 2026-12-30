@@ -61,6 +61,7 @@ const PTRACE_GETREGSET: u32 = 0x4204;
 const PTRACE_SEIZE: u32 = 0x4206;
 const PTRACE_INTERRUPT: u32 = 0x4207;
 const PTRACE_GET_SYSCALL_INFO: u32 = 0x420e;
+const PTRACE_SET_SYSCALL_INFO: u32 = 0x4212;
 
 // Options: what else the kernel should stop the program for, or do.
 pub const TRACESYSGOOD: u64 = 0x1; // mark system call stops with 0x80
@@ -184,6 +185,11 @@ pub fn error_text(number: i32) -> String {
     let meaning = io::Error::from_raw_os_error(number).to_string();
     let meaning = meaning.split(" (os error").next().unwrap_or("");
     format!("{name} ({meaning})")
+}
+
+/// An error number by its name: 28 for ENOSPC.
+pub fn error_number(name: &str) -> Option<i32> {
+    ERRORS.iter().find(|e| e.1 == name).map(|e| e.0)
 }
 
 /// An error as khoji prints it: "EPERM (Operation not permitted)".
@@ -361,6 +367,7 @@ pub struct CallInfo {
     /// At an exit: the answer, and whether it is an error number.
     pub answer: i64,
     pub is_error: bool,
+    pub bytes: [u8; 88],
 }
 pub const ENTRY: u8 = 1;
 pub const EXIT: u8 = 2;
@@ -389,7 +396,14 @@ pub fn syscall_info(pid: i32) -> io::Result<CallInfo> {
         args,
         answer: word(&bytes, 24) as i64,
         is_error: bytes[32] != 0,
+        bytes,
     })
+}
+
+/// Change the call the program is stopped at: give the bytes from
+/// syscall_info back, with the number or the answer changed (Linux 6.16).
+pub fn set_syscall_info(pid: i32, bytes: &[u8; 88]) -> io::Result<()> {
+    ptrace(PTRACE_SET_SYSCALL_INFO, pid, 88, bytes.as_ptr() as u64).map(|_| ())
 }
 
 /// The number that comes with an event: for fork, vfork and clone, the

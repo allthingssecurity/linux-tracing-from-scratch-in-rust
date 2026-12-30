@@ -32,6 +32,8 @@ Chapter 4
 Chapter 5
   slow      100,000 one-byte copies: alone, under khoji, and with a filter
   filter    the filter khoji gives the kernel, and a family seen through it
+Chapter 6
+  drill     save is told the disk is full; sh is told its number is 42
 END
 }
 

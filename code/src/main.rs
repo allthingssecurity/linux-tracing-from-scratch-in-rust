@@ -12,6 +12,7 @@ mod look;
 mod arch;
 mod attach;
 mod decode;
+mod fail;
 mod family;
 mod filter;
 mod memory;
@@ -30,6 +31,8 @@ const USAGE: &str = "usage: khoji COMMAND ...
   khoji attach PID            join a running program and show its calls
       --filter CALL,CALL      stop the program only at these calls
       --show-filter           and show the seccomp filter that does it
+      --fail CALL=ERROR       make the first CALL fail with ERROR (ENOSPC, ...)
+      --answer CALL=NUMBER    change the answer of the first CALL to NUMBER
 ";
 
 /// Print one of khoji's lines, `khoji: WORD details`, to stderr (as strace
@@ -70,7 +73,7 @@ pub fn thousands(n: u64) -> String {
 }
 
 /// khoji's own options that come with a value: `--filter openat,write`.
-const WITH_VALUE: &[&str] = &["--registers", "--filter"];
+const WITH_VALUE: &[&str] = &["--registers", "--filter", "--fail", "--answer"];
 
 /// The options before the program, as (name, value) pairs, and then the
 /// program with its own arguments.
