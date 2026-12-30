@@ -35,6 +35,8 @@ pub enum Kind {
     Protection,
     /// How memory is mapped: a file's, or new and empty (MAP_...).
     MapFlags,
+    /// What clone should share with the new child or thread (CLONE_...).
+    CloneFlags,
     /// A call khoji has no table row for: a number, or hex if it is big.
     Guess,
 }
@@ -65,6 +67,9 @@ const CALLS: &[(&str, &[Kind])] = &[
     ("prlimit64", &[Number, Number, Address, Address]),
     ("getrandom", &[Address, Number, Number]),
     ("exit_group", &[Number]),
+    ("clone", &[CloneFlags, Address, Address, Address, Address]),
+    ("clone3", &[Address, Number]),
+    ("wait4", &[Number, Address, Number, Address]),
 ];
 
 /// How each argument of `name` is shown.
@@ -106,6 +111,7 @@ pub fn argument(pid: i32, kind: Kind, value: u64, next: u64) -> String {
         Hex => format!("{value:#x}"),
         Protection => names(value, PROTECTION, "PROT_NONE"),
         MapFlags => names(value, MAP_FLAGS, "0"),
+        CloneFlags => clone_flags(value),
         Guess => guess(value),
     }
 }
@@ -250,4 +256,28 @@ fn strings(pid: i32, address: u64) -> String {
 fn environment(pid: i32, address: u64) -> String {
     let n = memory::read_strings(pid, address).map_or(0, |list| list.len());
     format!("/* {} */", crate::count(n, "var"))
+}
+
+/// What clone shares with the new child or thread. The low byte is the
+/// signal the parent gets when the child ends (17, SIGCHLD, for a child).
+fn clone_flags(value: u64) -> String {
+    const FLAGS: &[(u64, &str)] = &[
+        (0x100, "CLONE_VM"),
+        (0x200, "CLONE_FS"),
+        (0x400, "CLONE_FILES"),
+        (0x800, "CLONE_SIGHAND"),
+        (0x4000, "CLONE_VFORK"),
+        (0x10000, "CLONE_THREAD"),
+        (0x40000, "CLONE_SYSVSEM"),
+        (0x80000, "CLONE_SETTLS"),
+        (0x100000, "CLONE_PARENT_SETTID"),
+        (0x200000, "CLONE_CHILD_CLEARTID"),
+        (0x1000000, "CLONE_CHILD_SETTID"),
+    ];
+    let mut names: Vec<String> = FLAGS.iter().filter(|f| value & f.0 != 0).map(|f| f.1.to_string()).collect();
+    let signal = (value & 0xff) as i32;
+    if signal != 0 {
+        names.push(sys::signal_name(signal));
+    }
+    names.join("|")
 }

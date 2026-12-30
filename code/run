@@ -26,6 +26,9 @@ Chapter 2
 Chapter 3
   hello     the calls of hello, decoded; the registers at one stop
   compare   khoji and strace side by side: the same calls in the same order
+Chapter 4
+  family    a program with two children and a thread, each call tagged
+  attach    joining a program that is already running: refused, then allowed
 END
 }
 

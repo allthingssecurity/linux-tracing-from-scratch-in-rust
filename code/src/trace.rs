@@ -20,6 +20,15 @@ pub struct Call {
 pub struct Program {
     /// The call it is in, between the entry stop and the exit stop.
     pub call: Option<Call>,
+    /// Its parent (0 if khoji started or joined it), and whether it is a
+    /// thread of its parent rather than a program of its own.
+    pub parent: i32,
+    pub thread: bool,
+    /// Its first stop has come; it is kept stopped until its parent waits;
+    /// it is in a call that waits for others.
+    pub started: bool,
+    pub held: bool,
+    pub waiting: bool,
 }
 
 pub struct Tracer {
@@ -30,6 +39,7 @@ pub struct Tracer {
     pub end: String,
     /// --registers CALL: show the registers at the stops of this call.
     pub registers: String,
+    pub follow: bool,
     pub calls: u64,
     pub stops: u64,
     /// The first program's exit status, for khoji's own.
@@ -51,6 +61,7 @@ impl Tracer {
             name: String::new(),
             end: String::new(),
             registers: value(opts, "--registers").unwrap_or_default(),
+            follow: value(opts, "--follow").is_some(),
             calls: 0,
             stops: 0,
             code: 0,
@@ -63,7 +74,7 @@ impl Tracer {
         let pid = sys::spawn(program)?;
         self.first = pid;
         self.name = program[0].rsplit('/').next().unwrap_or("").to_string();
-        self.programs.insert(pid, Program::default());
+        self.programs.insert(pid, Program { started: true, ..Program::default() });
         sys::set_options(pid, self.ptrace_options() | sys::EXITKILL)?;
         self.go_on(pid, 0)
     }
@@ -71,7 +82,11 @@ impl Tracer {
     /// What the kernel should stop the program for: system calls, marked
     /// with 0x80 (TRACESYSGOOD), and a successful execve (TRACEEXEC).
     pub fn ptrace_options(&self) -> u64 {
-        sys::TRACESYSGOOD | sys::TRACEEXEC
+        let mut options = sys::TRACESYSGOOD | sys::TRACEEXEC;
+        if self.follow {
+            options |= sys::TRACEFORK | sys::TRACEVFORK | sys::TRACECLONE;
+        }
+        options
     }
 
     /// Wait for stops, one at a time, until every program has ended.
@@ -103,7 +118,7 @@ impl Tracer {
     /// Print a line about program `pid`. A line about another program than
     /// the one khoji started carries its pid: `khoji 5: ...`.
     pub fn tell(&self, pid: i32, text: &str) {
-        if pid == self.first {
+        if pid == self.first && !self.follow {
             say(text);
         } else {
             say_for(pid, text);
@@ -112,25 +127,36 @@ impl Tracer {
 
     /// A program has ended, `how` in words, with exit status `code`.
     fn ended(&mut self, pid: i32, how: String, code: i32) -> io::Result<()> {
-        if self.programs.remove(&pid).is_none() {
-            return Ok(());
-        }
+        let Some(program) = self.programs.remove(&pid) else { return Ok(()) };
         if pid == self.first {
             self.end = how;
             self.code = code;
+        } else if !program.thread {
+            self.tell(pid, &format!("END {how}"));
         }
+        // Its children that are kept stopped need not wait for it any more.
+        self.release(pid)?;
         Ok(())
     }
 
     /// A program has stopped: say why, and let it go on.
     fn stopped(&mut self, pid: i32, signal: i32, event: i32) -> io::Result<()> {
+        // A new child can stop before its parent's fork event says so.
+        let program = self.programs.entry(pid).or_default();
+        if !program.started {
+            return self.first_stop(pid);
+        }
         let mut give = 0;
         // A system call stop is marked with 0x80 (TRACESYSGOOD). A filter
         // (chapter 5) stops the program with an event instead: SECCOMP.
         if signal == sys::SIGTRAP | 0x80 {
             self.system_call(pid)?;
+        } else if signal == sys::SIGTRAP && event != sys::EVENT_EXEC && event != 0 {
+            return self.event(pid, event);
         } else if signal == sys::SIGTRAP && event == sys::EVENT_EXEC {
             // execve has loaded the new program; its exit stop comes next.
+        } else if event == sys::EVENT_STOP {
+            // The stop that PTRACE_INTERRUPT asked for (khoji attach).
         } else {
             self.tell(pid, &format!("SIGNAL {} handed on", sys::signal_name(signal)));
             give = signal;
@@ -173,6 +199,7 @@ impl Tracer {
         if call.name == "exit" || call.name == "exit_group" {
             self.show_call(pid, &decode::line(&call.name, &call.texts, "?"));
         }
+        self.check_waiting(pid, &call.name)?;
         if let Some(program) = self.programs.get_mut(&pid) {
             program.call = Some(call);
         }
@@ -184,6 +211,7 @@ impl Tracer {
         // After khoji joins a running program, the first exit stop can come
         // without its entry: there is nothing to show for it.
         let Some(program) = self.programs.get_mut(&pid) else { return Ok(()) };
+        program.waiting = false;
         let Some(mut call) = program.call.take() else { return Ok(()) };
         let (answer, is_error) = (info.answer, info.is_error);
         if call.name == self.registers {

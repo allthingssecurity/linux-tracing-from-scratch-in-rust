@@ -10,7 +10,9 @@ mod look;
 #[cfg_attr(target_arch = "x86_64", path = "x86_64.rs")]
 #[cfg_attr(not(target_arch = "x86_64"), path = "arm64.rs")]
 mod arch;
+mod attach;
 mod decode;
+mod family;
 mod memory;
 mod stops;
 mod sys;
@@ -23,6 +25,8 @@ const USAGE: &str = "usage: khoji COMMAND ...
   khoji run PROGRAM ...       run PROGRAM and name every stop
   khoji trace PROGRAM ...     run PROGRAM and show each system call it makes
       --registers CALL        also show the registers at the stops of CALL
+      --follow                also follow its children and threads
+  khoji attach PID            join a running program and show its calls
 ";
 
 /// Print one of khoji's lines, `khoji: WORD details`, to stderr (as strace
@@ -82,6 +86,7 @@ fn main() {
         "look" => look::look(rest.first().map(String::as_str).unwrap_or("")).map(|()| 0),
         "run" => stops::run(rest),
         "trace" => trace::trace(rest),
+        "attach" => attach::attach(rest),
         _ => fail(USAGE.trim_end()),
     };
     // khoji ends with the traced program's exit status, so that a script

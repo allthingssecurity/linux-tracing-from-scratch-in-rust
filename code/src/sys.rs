@@ -50,16 +50,26 @@ pub use c::{IoVec, process_vm_readv};
 const PTRACE_TRACEME: u32 = 0;
 pub const PTRACE_SYSCALL: u32 = 24;
 const PTRACE_SETOPTIONS: u32 = 0x4200;
+const PTRACE_GETEVENTMSG: u32 = 0x4201;
 const PTRACE_GETREGSET: u32 = 0x4204;
+const PTRACE_SEIZE: u32 = 0x4206;
+const PTRACE_INTERRUPT: u32 = 0x4207;
 const PTRACE_GET_SYSCALL_INFO: u32 = 0x420e;
 
 // Options: what else the kernel should stop the program for, or do.
 pub const TRACESYSGOOD: u64 = 0x1; // mark system call stops with 0x80
+pub const TRACEFORK: u64 = 0x2; // stop at fork, and trace the child too
+pub const TRACEVFORK: u64 = 0x4; // the same for vfork
+pub const TRACECLONE: u64 = 0x8; // the same for clone (threads)
 pub const TRACEEXEC: u64 = 0x10; // stop at a successful execve
 pub const EXITKILL: u64 = 0x10_0000; // if khoji ends, end the program too
 
 // Events: why the program stopped, in the third byte of the status word.
+pub const EVENT_FORK: i32 = 1;
+pub const EVENT_VFORK: i32 = 2;
+pub const EVENT_CLONE: i32 = 3;
 pub const EVENT_EXEC: i32 = 4;
+pub const EVENT_STOP: i32 = 128;
 
 // Signals (the same numbers on arm64 and x86-64).
 pub const SIGTRAP: i32 = 5;
@@ -166,6 +176,14 @@ pub fn error_text(number: i32) -> String {
     let meaning = io::Error::from_raw_os_error(number).to_string();
     let meaning = meaning.split(" (os error").next().unwrap_or("");
     format!("{name} ({meaning})")
+}
+
+/// An error as khoji prints it: "EPERM (Operation not permitted)".
+pub fn why(e: &io::Error) -> String {
+    match e.raw_os_error() {
+        Some(number) => error_text(number),
+        None => e.to_string(),
+    }
 }
 
 /// A C function's answer as a Rust result: a negative number means
@@ -326,4 +344,23 @@ pub fn syscall_info(pid: i32) -> io::Result<CallInfo> {
         answer: word(&bytes, 24) as i64,
         is_error: bytes[32] != 0,
     })
+}
+
+/// The number that comes with an event: for fork, vfork and clone, the
+/// pid of the new child or thread.
+pub fn event_message(pid: i32) -> io::Result<u64> {
+    let mut message = 0u64;
+    ptrace(PTRACE_GETEVENTMSG, pid, 0, &mut message as *mut u64 as u64)?;
+    Ok(message)
+}
+
+/// Start tracing a program that is already running, with these options,
+/// without stopping it (PTRACE_SEIZE).
+pub fn seize(pid: i32, options: u64) -> io::Result<()> {
+    ptrace(PTRACE_SEIZE, pid, 0, options).map(|_| ())
+}
+
+/// Stop a seized program wherever it is (PTRACE_INTERRUPT).
+pub fn interrupt(pid: i32) -> io::Result<()> {
+    ptrace(PTRACE_INTERRUPT, pid, 0, 0).map(|_| ())
 }
